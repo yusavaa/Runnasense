@@ -181,6 +181,10 @@ export default function DashboardPage() {
   const plan = dashboardState?.plan ?? null;
   const currentWeek = dashboardState?.currentWeek ?? null;
   const planProgress = buildPlanProgress(plan, currentWeek);
+  const generatedPlanWeekCount =
+    plan?.weeks.filter((week) =>
+      week.sessions.some((session) => (session.session_type || "").trim().toLowerCase() !== "rest"),
+    ).length ?? 0;
   const nextSession = getNextPlannedSession(currentWeek);
   const profileStatus = user?.profile ? "Profil lengkap" : "Profil belum lengkap";
   const targetDistance = user?.profile?.weekly_target_distance ?? null;
@@ -230,11 +234,11 @@ export default function DashboardPage() {
             hint={
               loading
                 ? "Memuat progres plan..."
-                : currentWeek
-                  ? `${planProgress.currentWeekCompletedCount}/${planProgress.currentWeekTotalCount} sesi minggu ini selesai`
-                  : "Belum ada plan aktif"
+                : planProgress.totalCount > 0
+                  ? "Total sesi yang dikerjakan."
+                  : "Belum ada sesi plan yang bisa dihitung."
             }
-            label="Progres Plan"
+            label="Progres Sesi Plan"
             progress={planProgress.totalCount > 0 ? Math.round((planProgress.completedCount / planProgress.totalCount) * 100) : undefined}
             value={
               loading
@@ -243,7 +247,13 @@ export default function DashboardPage() {
                   ? `${planProgress.completedCount}/${planProgress.totalCount} sesi`
                   : "Belum ada"
             }
-            subvalue={loading ? undefined : currentWeek?.focus || plan?.goal || "Hubungkan plan untuk melihat progres"}
+            subvalue={
+              loading
+                ? undefined
+                : generatedPlanWeekCount > 0
+                  ? `${generatedPlanWeekCount} minggu plan sudah tergenerate`
+                  : plan?.goal || "Plan aktif belum punya sesi detail"
+            }
           />
         </section>
 

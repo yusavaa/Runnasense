@@ -49,18 +49,7 @@ export type HeartRateZoneChartLike = {
 
 export type ActivityAnalysisContextLike = {
   context: {
-    detectors: Array<{
-      occurrence_count: number;
-      occurrences: Array<{
-        duration_minutes: number;
-        end_minute: number;
-        evidence: Record<string, string>;
-        explanation: string;
-        start_minute: number;
-        window_count: number;
-      }>;
-      type: string;
-    }>;
+    detectors: DetectorLike[];
     heart_rate_zones: {
       method: string;
       reference: string;
@@ -111,6 +100,43 @@ export type StreamSeries = {
 export type LinePoint = {
   x: number;
   y: number;
+};
+
+export type DetectorOccurrenceLike = {
+  duration_minutes: number;
+  end_minute: number;
+  evidence: Record<string, string>;
+  explanation: string;
+  start_minute: number;
+  window_count: number;
+};
+
+export type DetectorLike = {
+  occurrence_count: number;
+  occurrences: DetectorOccurrenceLike[];
+  type: string;
+};
+
+export type DetectorTimelineEvent = {
+  color: string;
+  detectorType: string;
+  durationMinutes: number;
+  endKm: number;
+  endMinute: number;
+  evidence: Array<{
+    key: string;
+    value: string;
+  }>;
+  explanation: string;
+  id: string;
+  label: string;
+  startKm: number;
+  startMinute: number;
+};
+
+export type DetectorDefinition = {
+  causes: string;
+  summary: string;
 };
 
 export type LapSummary = {
@@ -170,7 +196,7 @@ export function buildPaceSeries(stream: StreamSeries): LinePoint[] {
     });
   }
 
-  return downsamplePoints(points, 260);
+  return downsamplePoints(smoothPacePoints(points), 260);
 }
 
 export function buildHeartRateSeries(stream: StreamSeries): LinePoint[] {
@@ -295,6 +321,89 @@ export function summarizeDetectors(context: ActivityAnalysisContextLike | null):
 
     return `${detector.type}: ${firstOccurrence.explanation}`;
   });
+}
+
+export function buildDetectorTimelineEvents(
+  context: ActivityAnalysisContextLike | null,
+  stream: StreamSeries | null,
+): DetectorTimelineEvent[] {
+  if (context === null || stream === null || context.context.detectors.length === 0) {
+    return [];
+  }
+
+  const events: DetectorTimelineEvent[] = [];
+  for (const detector of context.context.detectors) {
+    for (const [index, occurrence] of detector.occurrences.entries()) {
+      const startKm = interpolateDistanceAtMinute(stream, occurrence.start_minute);
+      const endKm = interpolateDistanceAtMinute(stream, occurrence.end_minute);
+      if (startKm == null || endKm == null) {
+        continue;
+      }
+
+      const normalizedStartKm = Number(Math.max(0, startKm).toFixed(3));
+      const normalizedEndKm = Number(Math.max(normalizedStartKm, endKm).toFixed(3));
+      const label = humanizeDetectorType(detector.type);
+      events.push({
+        color: getDetectorColor(detector.type),
+        detectorType: detector.type,
+        durationMinutes: occurrence.duration_minutes,
+        endKm: normalizedEndKm,
+        endMinute: occurrence.end_minute,
+        evidence: Object.entries(occurrence.evidence || {}).map(([key, value]) => ({ key, value })),
+        explanation: occurrence.explanation,
+        id: `${detector.type}-${occurrence.start_minute}-${occurrence.end_minute}-${index}`,
+        label,
+        startKm: normalizedStartKm,
+        startMinute: occurrence.start_minute,
+      });
+    }
+  }
+
+  return events.sort((left, right) => left.startKm - right.startKm);
+}
+
+export function formatDetectorRange(event: DetectorTimelineEvent): string {
+  return `Km ${event.startKm.toFixed(1)}-${event.endKm.toFixed(1)} / ${event.startMinute}-${event.endMinute} min`;
+}
+
+export function formatDetectorEvidenceLabel(key: string): string {
+  return key.replace(/_/g, " ");
+}
+
+export function getDetectorDefinition(detectorType: string): DetectorDefinition {
+  const normalized = (detectorType || "").trim().toLowerCase();
+
+  if (normalized === "cardiac_drift") {
+    return {
+      causes:
+        "Biasanya muncul saat detak jantung terus naik walau pace relatif tetap, sering terkait akumulasi panas, hidrasi, atau efisiensi aerobik yang mulai menurun.",
+      summary:
+        "Detak jantung naik pada effort yang mirip di medan yang relatif datar.",
+    };
+  }
+
+  if (normalized === "terrain_driven_hr_rise") {
+    return {
+      causes:
+        "Biasanya terjadi karena tanjakan atau perubahan kontur membuat beban kerja naik, sehingga HR ikut terdorong walau penurunan pace tidak terlalu besar.",
+      summary:
+        "Kenaikan heart rate yang terutama dijelaskan oleh faktor tanjakan atau terrain.",
+    };
+  }
+
+  if (normalized === "late_fatigue_efficiency_drop") {
+    return {
+      causes:
+        "Biasanya muncul di fase akhir saat pace mulai turun, efisiensi memburuk, dan tubuh tidak lagi mempertahankan output seperti di bagian awal walau tidak ada tanjakan besar.",
+      summary:
+        "Penurunan efisiensi di bagian akhir run yang mengarah ke fatigue.",
+    };
+  }
+
+  return {
+    causes: "Perubahan pola effort terdeteksi dari kombinasi pace, heart rate, cadence, dan terrain.",
+    summary: "Perubahan bermakna pada pola run.",
+  };
 }
 
 function buildLapSummariesFromSplits(splits: ActivitySplitLike[]): LapSummary[] {
@@ -436,6 +545,36 @@ function downsamplePoints(points: LinePoint[], maxPoints: number): LinePoint[] {
   return sampled;
 }
 
+function smoothPacePoints(points: LinePoint[]): LinePoint[] {
+  if (points.length < 5) {
+    return points;
+  }
+
+  const weights = [1, 2, 3, 2, 1];
+  const radius = 2;
+
+  return points.map((point, index) => {
+    let weightedTotal = 0;
+    let weightSum = 0;
+
+    for (let offset = -radius; offset <= radius; offset += 1) {
+      const neighbor = points[index + offset];
+      if (!neighbor) {
+        continue;
+      }
+
+      const weight = weights[offset + radius];
+      weightedTotal += neighbor.y * weight;
+      weightSum += weight;
+    }
+
+    return {
+      x: point.x,
+      y: weightSum > 0 ? weightedTotal / weightSum : point.y,
+    };
+  });
+}
+
 function toNumericSeries(value: unknown): number[] {
   if (Array.isArray(value)) {
     return value.filter((item): item is number => typeof item === "number");
@@ -458,4 +597,65 @@ function averageOf(values: number[]): number | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function interpolateDistanceAtMinute(stream: StreamSeries, minute: number): number | null {
+  if (stream.time.length === 0 || stream.distance.length === 0) {
+    return null;
+  }
+
+  const targetSeconds = minute * 60;
+  const length = Math.min(stream.time.length, stream.distance.length);
+  if (length === 0) {
+    return null;
+  }
+  if (targetSeconds <= stream.time[0]) {
+    return stream.distance[0] / 1000;
+  }
+
+  for (let index = 1; index < length; index += 1) {
+    const previousTime = stream.time[index - 1];
+    const currentTime = stream.time[index];
+    if (targetSeconds > currentTime) {
+      continue;
+    }
+
+    const previousDistance = stream.distance[index - 1];
+    const currentDistance = stream.distance[index];
+    const segmentSeconds = currentTime - previousTime;
+    const ratio = segmentSeconds > 0 ? (targetSeconds - previousTime) / segmentSeconds : 0;
+    return (previousDistance + (currentDistance - previousDistance) * ratio) / 1000;
+  }
+
+  return stream.distance[length - 1] / 1000;
+}
+
+function humanizeDetectorType(value: string): string {
+  const normalized = (value || "").trim().toLowerCase();
+  const labels: Record<string, string> = {
+    cardiac_drift: "Cardiac Drift",
+    late_fatigue_efficiency_drop: "Late Fatigue Drop",
+    terrain_driven_hr_rise: "Terrain HR Rise",
+  };
+
+  if (labels[normalized]) {
+    return labels[normalized];
+  }
+
+  return normalized
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function getDetectorColor(value: string): string {
+  const normalized = (value || "").trim().toLowerCase();
+  const palette: Record<string, string> = {
+    cardiac_drift: "#DF2827",
+    late_fatigue_efficiency_drop: "#1568EE",
+    terrain_driven_hr_rise: "#A023E8",
+  };
+
+  return palette[normalized] || "#a855f7";
 }

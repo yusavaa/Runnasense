@@ -7,6 +7,7 @@ import { useParams, useRouter } from "next/navigation";
 
 import { AppHeader } from "@/components/app-header";
 import {
+  buildDetectorTimelineEvents,
   buildCadenceSeries,
   buildElevationSeries,
   buildElevationStats,
@@ -15,8 +16,12 @@ import {
   buildPaceSeries,
   type ActivityAnalysisContextLike,
   type ActivityDetailLike,
+  getDetectorDefinition,
+  type DetectorTimelineEvent,
   type HeartRateZoneChartLike,
   extractStreamSeries,
+  formatDetectorEvidenceLabel,
+  formatDetectorRange,
   formatLongActivityDate,
   formatPaceSeconds,
   formatSignedMeters,
@@ -119,6 +124,7 @@ export default function ActivityDetailPage() {
   const [state, setState] = useState<DetailPageState | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTabKey>("data");
   const [aiInsight, setAiInsight] = useState<ActivityInsight | null>(null);
+  const [selectedDetectorEventId, setSelectedDetectorEventId] = useState<string | null>(null);
 
   useEffect(() => {
     const session = getAuthSession();
@@ -142,6 +148,7 @@ export default function ActivityDetailPage() {
       setActiveTab("data");
       setHasRequestedInsight(false);
       setLoadingInsight(false);
+      setSelectedDetectorEventId(null);
 
       try {
         const [activity, heartRateZones, analysisContext] = await Promise.all([
@@ -225,6 +232,7 @@ export default function ActivityDetailPage() {
   const cadenceSeries = streamSeries ? buildCadenceSeries(streamSeries) : [];
   const elevationSeries = streamSeries ? buildElevationSeries(streamSeries) : [];
   const elevationStats = buildElevationStats(elevationSeries);
+  const detectorTimelineEvents = buildDetectorTimelineEvents(state?.analysisContext ?? null, streamSeries);
   const fallbackInsight = createFallbackInsight(state?.analysisContext ?? null, state?.heartRateZones ?? null);
   const insight = aiInsight ?? (hasRequestedInsight && !loadingInsight ? fallbackInsight : null);
 
@@ -237,6 +245,10 @@ export default function ActivityDetailPage() {
     elevationSeries.length > 0
       ? elevationSeries.reduce((sum, point) => sum + point.y, 0) / elevationSeries.length
       : null;
+  const selectedDetectorEvent =
+    detectorTimelineEvents.find((event) => event.id === selectedDetectorEventId) ??
+    detectorTimelineEvents[0] ??
+    null;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -336,8 +348,23 @@ export default function ActivityDetailPage() {
                   <ChartCard
                     title={
                       <ChartTitle
+                        description="Menampilkan event yang terdeteksi oleh rule-based detector selama aktivitas. Event divisualisasikan pada timeline untuk memudahkan melihat kapan perubahan pace dan effort terjadi."
+                        title="Timeline"
+                      />
+                    }
+                  >
+                    <DetectorTimelineCard
+                      events={detectorTimelineEvents}
+                      selectedEventId={selectedDetectorEvent?.id ?? null}
+                      onSelectEvent={setSelectedDetectorEventId}
+                    />
+                  </ChartCard>
+
+                  <ChartCard
+                    title={
+                      <ChartTitle
                         description="Grafik pace per kilometer untuk melihat bagian lari yang melambat, stabil, atau semakin cepat."
-                        title="Pace (/km)"
+                        title="Pace (menit/km)"
                       />
                     }
                   >
@@ -346,7 +373,10 @@ export default function ActivityDetailPage() {
                       color="#4f8cff"
                       data={paceSeries}
                       domainMode="pace"
+                      eventMarkers={detectorTimelineEvents}
                       invert
+                      onSelectEvent={setSelectedDetectorEventId}
+                      selectedEvent={selectedDetectorEvent}
                       valueLabel="Pace"
                       valueFormatter={formatPaceAxisTick}
                       xLabel="km"
@@ -379,6 +409,9 @@ export default function ActivityDetailPage() {
                       averageValue={activity?.average_heartrate ?? null}
                       color="#ff4d4f"
                       data={heartRateSeries}
+                      eventMarkers={detectorTimelineEvents}
+                      onSelectEvent={setSelectedDetectorEventId}
+                      selectedEvent={selectedDetectorEvent}
                       valueFormatter={(value) => `${Math.round(value)} bpm`}
                       valueLabel="Heart Rate"
                       xLabel="km"
@@ -424,6 +457,9 @@ export default function ActivityDetailPage() {
                       averageValue={averageCadence}
                       color="#ffd400"
                       data={cadenceSeries}
+                      eventMarkers={detectorTimelineEvents}
+                      onSelectEvent={setSelectedDetectorEventId}
+                      selectedEvent={selectedDetectorEvent}
                       valueFormatter={(value) => `${Math.round(value)} spm`}
                       valueLabel="Cadence"
                       xLabel="km"
@@ -454,6 +490,9 @@ export default function ActivityDetailPage() {
                       averageValue={averageElevation}
                       color="#22c55e"
                       data={elevationSeries}
+                      eventMarkers={detectorTimelineEvents}
+                      onSelectEvent={setSelectedDetectorEventId}
+                      selectedEvent={selectedDetectorEvent}
                       valueFormatter={(value) => `${value.toFixed(1)} m`}
                       valueLabel="Elevasi"
                       xLabel="km"
@@ -853,6 +892,180 @@ function ChartEmptyState({ body }: { body: string }) {
   );
 }
 
+function DetectorTimelineCard({
+  events,
+  onSelectEvent,
+  selectedEventId,
+}: {
+  events: DetectorTimelineEvent[];
+  onSelectEvent: (eventId: string) => void;
+  selectedEventId: string | null;
+}) {
+  if (events.length === 0) {
+    return <ChartEmptyState body="Detector belum menemukan event yang cukup kuat untuk ditampilkan di timeline." />;
+  }
+
+  const maxKm = Math.max(...events.map((event) => event.endKm), 1);
+  const selectedEvent = events.find((event) => event.id === selectedEventId) ?? events[0];
+
+  return (
+    <div className="space-y-4">
+        <div className="rounded-[1.5rem] border border-zinc-800 bg-zinc-950/45 px-4 py-4">
+          <div className="relative h-16">
+            <div className="absolute left-0 right-0 top-8 h-px bg-zinc-700" />
+            {events.map((event) => {
+              const placement = getTimelineBadgePlacement(event, maxKm);
+              const isSelected = event.id === selectedEvent.id;
+              const tone = getDetectorToneStyles(event.color, isSelected);
+
+              return (
+                <div
+                  key={event.id}
+                  className="group absolute top-3"
+                  style={{
+                    left: placement.left,
+                    transform: placement.transform,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectEvent(event.id)}
+                    className="rounded-full border px-3 py-1 text-[11px] font-medium transition"
+                    style={{
+                      maxWidth: "11rem",
+                      minWidth: placement.minWidth,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      backgroundColor: tone.backgroundColor,
+                      borderColor: tone.borderColor,
+                      color: tone.color,
+                      boxShadow: "none",
+                    }}
+                  >
+                    {event.label}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        <div className="mt-3 flex items-center justify-between text-xs text-zinc-500">
+          <span>Start</span>
+          <span>Timeline aktivitas</span>
+          <span>{maxKm.toFixed(1)} km</span>
+        </div>
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]">
+        <div className="grid gap-2">
+          {events.map((event) => {
+            const isSelected = event.id === selectedEvent.id;
+            return (
+              <button
+                key={event.id}
+                type="button"
+                onClick={() => onSelectEvent(event.id)}
+                className={
+                  isSelected
+                    ? "rounded-2xl border border-zinc-600 bg-zinc-900 px-4 py-3 text-left"
+                    : "rounded-2xl border border-zinc-800 bg-zinc-950/45 px-4 py-3 text-left transition hover:border-zinc-700 hover:bg-zinc-950/75"
+                }
+              >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: event.color }}
+                        />
+                        <span className="text-sm font-semibold text-zinc-100">{event.label}</span>
+                      </div>
+                      <div className="mt-1 text-xs uppercase tracking-[0.14em] text-zinc-500">
+                        {formatDetectorRange(event)}
+                      </div>
+                  </div>
+                  <span className="text-xs text-zinc-500">{event.durationMinutes} min</span>
+                </div>
+                <p className="mt-2 text-sm leading-6 text-zinc-300">{event.explanation}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-950/45 px-4 py-4">
+          <div className="flex items-center gap-2">
+            <span
+              className="h-2.5 w-2.5 rounded-full"
+              style={{ backgroundColor: selectedEvent.color }}
+            />
+            <div className="text-sm font-semibold text-zinc-100">{selectedEvent.label}</div>
+            <InfoHint
+              text={`${getDetectorDefinition(selectedEvent.detectorType).summary} ${getDetectorDefinition(selectedEvent.detectorType).causes}`}
+            />
+          </div>
+          <div className="mt-1 text-xs uppercase tracking-[0.14em] text-zinc-500">
+            {formatDetectorRange(selectedEvent)}
+          </div>
+          <p className="mt-3 text-sm leading-6 text-zinc-300">{selectedEvent.explanation}</p>
+
+          {selectedEvent.evidence.length > 0 ? (
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              {selectedEvent.evidence.slice(0, 6).map((item) => (
+                <div
+                  key={`${selectedEvent.id}-${item.key}`}
+                  className="rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2.5"
+                >
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-zinc-600">
+                    {formatDetectorEvidenceLabel(item.key)}
+                  </div>
+                  <div className="mt-1 text-sm font-medium text-zinc-100">{item.value}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function getTimelineBadgePlacement(event: DetectorTimelineEvent, maxKm: number) {
+  const startRatio = event.startKm / maxKm;
+  const endRatio = event.endKm / maxKm;
+  const centerRatio = (event.startKm + event.endKm) / 2 / maxKm;
+  const minWidth = `${Math.max(((event.endKm - event.startKm) / maxKm) * 100, 4)}%`;
+
+  if (centerRatio >= 0.82) {
+    return {
+      left: `${endRatio * 100}%`,
+      minWidth,
+      transform: "translate(calc(-100% - 2px), -50%)",
+    };
+  }
+
+  if (centerRatio <= 0.18) {
+    return {
+      left: `${startRatio * 100}%`,
+      minWidth,
+      transform: "translate(2px, -50%)",
+    };
+  }
+
+  return {
+    left: `${centerRatio * 100}%`,
+    minWidth,
+    transform: "translate(-50%, -50%)",
+  };
+}
+
+function getDetectorToneStyles(color: string, isSelected: boolean) {
+  return {
+    backgroundColor: isSelected ? color : `${color}22`,
+    borderColor: `${color}${isSelected ? "ff" : "9c"}`,
+    color: "#fafafa",
+  };
+}
+
 function HeartRateZoneBars({
   heartRateZones,
 }: {
@@ -1073,7 +1286,10 @@ function LineChart({
   color,
   data,
   domainMode = "default",
+  eventMarkers = [],
   invert = false,
+  onSelectEvent,
+  selectedEvent = null,
   valueLabel,
   valueFormatter,
   xLabel,
@@ -1085,7 +1301,10 @@ function LineChart({
     y: number;
   }>;
   domainMode?: "default" | "pace";
+  eventMarkers?: DetectorTimelineEvent[];
   invert?: boolean;
+  onSelectEvent?: (eventId: string) => void;
+  selectedEvent?: DetectorTimelineEvent | null;
   valueLabel: string;
   valueFormatter: (value: number) => string;
   xLabel: string;
@@ -1115,6 +1334,14 @@ function LineChart({
   const yDomain =
     domainMode === "pace" ? getPaceChartDomain(yValues, averageValue ?? null) : getNumericDomain(yValues, 0.06);
   const xTickCount = 8;
+  const selectedRangeLeft =
+    selectedEvent != null
+      ? chart.left + ((selectedEvent.startKm - xDomain.min) / (xDomain.max - xDomain.min || 1)) * innerWidth
+      : null;
+  const selectedRangeRight =
+    selectedEvent != null
+      ? chart.left + ((selectedEvent.endKm - xDomain.min) / (xDomain.max - xDomain.min || 1)) * innerWidth
+      : null;
   const xTicks = Array.from({ length: xTickCount + 1 }, (_, index) => {
     const value = xDomain.min + ((xDomain.max - xDomain.min) / xTickCount) * index;
 
@@ -1218,7 +1445,65 @@ function LineChart({
             strokeDasharray="5 5"
           />
         ) : null}
+        {selectedRangeLeft != null && selectedRangeRight != null ? (
+          <>
+            <rect
+              x={Math.min(selectedRangeLeft, selectedRangeRight)}
+              y={chart.top}
+              width={Math.max(Math.abs(selectedRangeRight - selectedRangeLeft), 2)}
+              height={innerHeight}
+              fill="rgba(125,211,252,0.12)"
+            />
+            <line
+              x1={selectedRangeLeft}
+              x2={selectedRangeLeft}
+              y1={chart.top}
+              y2={chart.top + innerHeight}
+              stroke="rgba(125,211,252,0.5)"
+              strokeDasharray="4 4"
+            />
+            <line
+              x1={selectedRangeRight}
+              x2={selectedRangeRight}
+              y1={chart.top}
+              y2={chart.top + innerHeight}
+              stroke="rgba(125,211,252,0.5)"
+              strokeDasharray="4 4"
+            />
+          </>
+        ) : null}
         <path d={path} fill="none" stroke={color} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        {eventMarkers.map((event) => {
+          const centerKm = event.startKm + (event.endKm - event.startKm) / 2;
+          const markerX = chart.left + ((centerKm - xDomain.min) / (xDomain.max - xDomain.min || 1)) * innerWidth;
+          const isSelected = selectedEvent?.id === event.id;
+
+          return (
+            <g
+              key={event.id}
+              className={onSelectEvent ? "cursor-pointer" : ""}
+              onClick={() => onSelectEvent?.(event.id)}
+            >
+              <line
+                x1={markerX}
+                x2={markerX}
+                y1={chart.top}
+                y2={chart.top + 10}
+                stroke={event.color}
+                strokeWidth={isSelected ? 2.5 : 1.5}
+                opacity={isSelected ? 1 : 0.8}
+              />
+              <circle
+                cx={markerX}
+                cy={chart.top + 4}
+                r={isSelected ? 4.5 : 3.5}
+                fill={event.color}
+                stroke="rgb(9 9 11)"
+                strokeWidth="1.5"
+              />
+            </g>
+          );
+        })}
         <rect
           x={chart.left}
           y={chart.top}
@@ -1251,7 +1536,13 @@ function LineChart({
               x={hoveredPoint.cursorX}
               y={hoveredPoint.pointY}
               primary={`Jarak ${formatChartDistanceTick(hoveredPoint.point.x)} ${xLabel}`}
-              secondary={`${valueLabel} ${valueFormatter(hoveredPoint.point.y)}`}
+              secondary={
+                selectedEvent != null &&
+                hoveredPoint.point.x >= selectedEvent.startKm &&
+                hoveredPoint.point.x <= selectedEvent.endKm
+                  ? `${valueLabel} ${valueFormatter(hoveredPoint.point.y)} / ${selectedEvent.label}`
+                  : `${valueLabel} ${valueFormatter(hoveredPoint.point.y)}`
+              }
             />
           </g>
         ) : null}
