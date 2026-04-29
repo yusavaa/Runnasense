@@ -60,10 +60,45 @@ export type TrainingSessionResponse = {
   target_rpe_min?: number | null;
 };
 
+export type WeeklyEvaluationResponse = {
+  actual_distance_km?: number | null;
+  actual_load?: number | null;
+  adaptation_recommendation?: string | null;
+  avg_compliance_score?: number | null;
+  avg_pace?: number | null;
+  coach_note?: string | null;
+  completed_session_count?: number | null;
+  completion_rate?: number | null;
+  distance_completion_ratio?: number | null;
+  fatigue_score?: number | null;
+  generated_at?: string | null;
+  id: number;
+  is_stale: boolean;
+  key_findings?: string[] | null;
+  llm_output?: Record<string, unknown> | null;
+  load_completion_ratio?: number | null;
+  metrics_snapshot?: Record<string, unknown> | null;
+  model?: string | null;
+  next_week_focus?: string | null;
+  partial_session_count?: number | null;
+  planned_distance_km?: number | null;
+  planned_load?: number | null;
+  planned_session_count?: number | null;
+  risk_level?: string | null;
+  skipped_key_session_count?: number | null;
+  skipped_session_count?: number | null;
+  summary?: string | null;
+  total_distance_km?: number | null;
+  trend?: string | null;
+  user_id?: number | null;
+  week_id?: number | null;
+};
+
 export type TrainingWeekResponse = {
   actual_distance_km?: number | null;
   adaptation_action?: string | null;
   adaptation_reason?: string | null;
+  evaluation?: WeeklyEvaluationResponse | null;
   focus?: string | null;
   id: number;
   notes?: string | null;

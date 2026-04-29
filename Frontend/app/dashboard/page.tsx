@@ -19,6 +19,9 @@ import {
   getActiveTrainingWeek,
   getSessionTypeClassName,
   localizePhase,
+  type TrainingPlanResponse,
+  type TrainingSessionResponse,
+  type TrainingWeekResponse,
 } from "@/lib/training-presentation";
 
 type UserResponse = {
@@ -46,36 +49,6 @@ type ActivityResponse = {
   start_date: string;
   total_elevation_gain?: number | null;
   type?: string | null;
-};
-
-type TrainingSessionResponse = {
-  id: number;
-  goal?: string | null;
-  actual_distance_km?: number | null;
-  day: string;
-  planned_distance_km?: number | null;
-  planned_duration_min?: number | null;
-  session_type: string;
-  status: string;
-  target_pace_max?: string | null;
-  target_pace_min?: string | null;
-};
-
-type TrainingWeekResponse = {
-  adaptation_action?: string | null;
-  adaptation_reason?: string | null;
-  focus?: string | null;
-  phase: string;
-  sessions: TrainingSessionResponse[];
-  target_distance_km: number;
-  week_number: number;
-};
-
-type TrainingPlanResponse = {
-  duration_weeks?: number;
-  goal?: string;
-  goal_date?: string;
-  weeks: TrainingWeekResponse[];
 };
 
 type DashboardState = {

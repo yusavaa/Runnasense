@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.enums import (
     BlockType,
+    ProgressTrend,
+    RiskLevel,
     SessionPriority,
     SessionStatus,
     SessionType,
@@ -101,6 +103,42 @@ class TrainingSessionWeekActivitiesResponse(BaseModel):
     activities: list[ActivityResponse] = Field(default_factory=list)
 
 
+class WeeklyEvaluationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int | None = None
+    week_id: int | None = None
+    completion_rate: float | None = None
+    total_distance_km: float | None = None
+    planned_distance_km: float | None = None
+    actual_distance_km: float | None = None
+    avg_pace: float | None = None
+    avg_compliance_score: float | None = None
+    fatigue_score: float | None = None
+    planned_session_count: int | None = None
+    completed_session_count: int | None = None
+    partial_session_count: int | None = None
+    skipped_session_count: int | None = None
+    skipped_key_session_count: int | None = None
+    planned_load: float | None = None
+    actual_load: float | None = None
+    distance_completion_ratio: float | None = None
+    load_completion_ratio: float | None = None
+    trend: ProgressTrend | None = None
+    risk_level: RiskLevel | None = None
+    summary: str | None = None
+    adaptation_recommendation: str | None = None
+    key_findings: list[str] | None = None
+    next_week_focus: str | None = None
+    coach_note: str | None = None
+    metrics_snapshot: dict | None = None
+    llm_output: dict | None = None
+    model: str | None = None
+    generated_at: datetime | None = None
+    is_stale: bool = False
+
+
 class TrainingWeekBase(BaseModel):
     week_number: int = Field(ge=1)
     phase: TrainingPhase = TrainingPhase.BASE
@@ -121,6 +159,7 @@ class TrainingWeekRead(TrainingWeekBase):
 
     id: int
     sessions: list[TrainingSessionRead] = Field(default_factory=list)
+    evaluation: WeeklyEvaluationRead | None = None
 
 
 class TrainingPlanBase(BaseModel):
@@ -229,9 +268,17 @@ class TrainingWeekGenerateSessionsRequest(BaseModel):
     )
 
 
+class TrainingWeekReviewGenerateRequest(BaseModel):
+    force_regenerate: bool = Field(
+        default=False,
+        description="Jika true, review lama akan digenerate ulang meskipun belum stale.",
+    )
+
+
 TrainingSessionResponse = TrainingSessionRead
 TrainingWeekResponse = TrainingWeekRead
 TrainingPlanResponse = TrainingPlanRead
+WeeklyEvaluationResponse = WeeklyEvaluationRead
 
 
 class TrainingPlanGenerateResponse(BaseModel):
@@ -242,3 +289,8 @@ class TrainingPlanGenerateResponse(BaseModel):
 class TrainingWeekGenerateSessionsResponse(BaseModel):
     model: str
     week: TrainingWeekRead
+
+
+class TrainingWeekReviewGenerateResponse(BaseModel):
+    model: str
+    evaluation: WeeklyEvaluationRead

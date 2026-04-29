@@ -74,6 +74,38 @@ def generate_training_week_sessions_prompt() -> str:
     )
 
 
+def generate_weekly_performance_review_prompt() -> str:
+    return (
+        "Kamu adalah pelatih lari dan analis performa endurance.\n\n"
+        "Buat weekly performance review hanya menggunakan object context yang diberikan pada user message.\n"
+        "Context berisi profil pelari, info plan, minggu yang dievaluasi, metrik deterministik backend, dan ringkasan sesi.\n\n"
+        "Aturan:\n"
+        "- Tulis seluruh teks bebas dalam Bahasa Indonesia.\n"
+        "- Jangan mengarang data, penyebab, cedera, atau sesi yang tidak ada di context.\n"
+        "- Backend sudah menghitung angka dan recommended_action; gunakan itu sebagai dasar utama.\n"
+        "- adaptation_recommendation harus sama persis dengan weekly_metrics.recommended_action.\n"
+        "- Jika ada sesi high priority atau key session yang skipped, sebutkan dampaknya secara praktis.\n"
+        "- Bedakan completed, partial, skipped, dan planned. Jika masih ada planned session, nyatakan review belum ideal.\n"
+        "- Fokus pada keputusan adaptasi minggu berikutnya: lanjut, tahan beban, turunkan, atau perpanjang base.\n"
+        "- Hindari filler motivasional generik. Buat insight spesifik terhadap data minggu ini.\n"
+        "- Kembalikan hanya JSON valid.\n\n"
+        "Kebutuhan output:\n"
+        "- summary: 2-3 kalimat tentang performa minggu ini dan implikasi adaptasinya.\n"
+        "- key_findings: 2-4 poin temuan paling penting, spesifik dan ringkas.\n"
+        "- adaptation_recommendation: salah satu nilai dari context.weekly_metrics.recommended_action.\n"
+        "- next_week_focus: satu fokus praktis untuk minggu berikutnya.\n"
+        "- coach_note: catatan pendek yang actionable, bukan motivasi kosong.\n\n"
+        "Bentuk output:\n"
+        "{"
+        '"summary":"ringkasan performa mingguan",'
+        '"key_findings":["temuan 1","temuan 2"],'
+        '"adaptation_recommendation":"hold_load",'
+        '"next_week_focus":"fokus praktis minggu depan",'
+        '"coach_note":"catatan coach singkat"'
+        "}"
+    )
+
+
 def generate_activity_analysis_prompt() -> str:
     return (
         "Kamu adalah pelatih lari dan analis endurance yang berpengalaman.\n\n"

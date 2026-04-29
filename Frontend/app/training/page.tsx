@@ -24,6 +24,7 @@ import {
   localizeSessionStatus,
   type TrainingPlanResponse,
   type TrainingWeekResponse,
+  type WeeklyEvaluationResponse,
 } from "@/lib/training-presentation";
 
 type UserResponse = {
@@ -50,6 +51,11 @@ type TrainingWeekGenerateResponse = {
   week: TrainingWeekResponse;
 };
 
+type TrainingWeekReviewGenerateResponse = {
+  evaluation: WeeklyEvaluationResponse;
+  model: string;
+};
+
 type PageState = {
   plan: TrainingPlanResponse | null;
   session: AuthSession;
@@ -72,6 +78,7 @@ export default function TrainingPage() {
   const [durationWeeks, setDurationWeeks] = useState<number>(durationOptions[2]);
   const [generatingPlan, setGeneratingPlan] = useState(false);
   const [generatingWeekNumber, setGeneratingWeekNumber] = useState<number | null>(null);
+  const [generatingReviewWeekId, setGeneratingReviewWeekId] = useState<number | null>(null);
 
   useEffect(() => {
     const session = getAuthSession();
@@ -133,6 +140,8 @@ export default function TrainingPage() {
     selectedWeek != null &&
     selectedWeek.sessions.length > 0 &&
     selectedWeek.sessions.every((session) => session.status === "planned");
+  const canGenerateSelectedWeekReview =
+    selectedWeek !== null && isWeeklyReviewReady(selectedWeek);
 
   useEffect(() => {
     if (selectedWeekNumber == null) {
@@ -227,6 +236,54 @@ export default function TrainingPage() {
       setErrorMessage(error instanceof Error ? error.message : "Gagal membuat sesi mingguan.");
     } finally {
       setGeneratingWeekNumber(null);
+    }
+  }
+
+  async function handleGenerateWeekReview(week: TrainingWeekResponse, forceRegenerate: boolean) {
+    if (plan === null) {
+      return;
+    }
+
+    setGeneratingReviewWeekId(week.id);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const response = await fetchApi<TrainingWeekReviewGenerateResponse>(
+        `/training-plans/weeks/${week.id}/review`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            force_regenerate: forceRegenerate,
+          }),
+        },
+      );
+
+      setPageState((current) => {
+        if (current === null || current.plan === null) {
+          return current;
+        }
+
+        return {
+          ...current,
+          plan: {
+            ...current.plan,
+            weeks: current.plan.weeks.map((item) =>
+              item.id === week.id
+                ? {
+                    ...item,
+                    evaluation: response.evaluation,
+                  }
+                : item,
+            ),
+          },
+        };
+      });
+      setSuccessMessage(`Review minggu ${week.week_number} berhasil dibuat.`);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Gagal membuat weekly review.");
+    } finally {
+      setGeneratingReviewWeekId(null);
     }
   }
 
@@ -426,72 +483,82 @@ export default function TrainingPage() {
                     />
                   </Panel>
                 ) : selectedWeek.sessions.length > 0 ? (
-                  selectedWeek.sessions.map((session) => {
-                    const cardSummary = getSessionCardSummary(session);
+                  <>
+                    {selectedWeek.sessions.map((session) => {
+                      const cardSummary = getSessionCardSummary(session);
 
-                    return (
-                      <Panel
-                        key={session.id}
-                        className="relative overflow-hidden"
-                      >
-                        <div
-                          aria-hidden="true"
-                          className={`absolute bottom-4 left-0 top-4 w-1 rounded-r-full ${getSessionAccentBarClassName(session.session_type)}`}
-                        />
+                      return (
+                        <Panel
+                          key={session.id}
+                          className="relative overflow-hidden"
+                        >
+                          <div
+                            aria-hidden="true"
+                            className={`absolute bottom-4 left-0 top-4 w-1 rounded-r-full ${getSessionAccentBarClassName(session.session_type)}`}
+                          />
 
-                        <div className="flex h-full flex-col pl-2">
-                          <div className="flex items-start justify-between gap-2.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded-full border border-zinc-800 px-2.5 py-1 text-xs uppercase tracking-[0.14em] text-zinc-400">
-                                {formatDayName(session.day)}
-                              </span>
-                              <span className={`rounded-full px-2.5 py-1 text-xs uppercase tracking-[0.14em] ${getSessionTypeClassName(session.session_type)}`}>
-                                {localizeActivityType(session.session_type)}
-                              </span>
-                              <span className={`rounded-full px-2.5 py-1 text-xs ${getSessionStatusClassName(session.status)}`}>
-                                {localizeSessionStatus(session.status)}
-                              </span>
+                          <div className="flex h-full flex-col pl-2">
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded-full border border-zinc-800 px-2.5 py-1 text-xs uppercase tracking-[0.14em] text-zinc-400">
+                                  {formatDayName(session.day)}
+                                </span>
+                                <span className={`rounded-full px-2.5 py-1 text-xs uppercase tracking-[0.14em] ${getSessionTypeClassName(session.session_type)}`}>
+                                  {localizeActivityType(session.session_type)}
+                                </span>
+                                <span className={`rounded-full px-2.5 py-1 text-xs ${getSessionStatusClassName(session.status)}`}>
+                                  {localizeSessionStatus(session.status)}
+                                </span>
+                              </div>
+                              <Link
+                                href={`/training/sessions/${session.id}`}
+                                className="shrink-0 rounded-full bg-zinc-100 px-3.5 py-2 text-sm font-medium text-zinc-950 transition hover:bg-white"
+                              >
+                                {getSessionDetailLabel(session.session_type)}
+                              </Link>
                             </div>
-                            <Link
-                              href={`/training/sessions/${session.id}`}
-                              className="shrink-0 rounded-full bg-zinc-100 px-3.5 py-2 text-sm font-medium text-zinc-950 transition hover:bg-white"
-                            >
-                              {getSessionDetailLabel(session.session_type)}
-                            </Link>
+
+                            <h3 className="mt-3 text-[1.28rem] font-semibold tracking-tight text-zinc-50 sm:text-[1.42rem]">
+                              {buildSessionHeadline(session)}
+                            </h3>
+
+                            {cardSummary ? (
+                              <p className="mt-1.5 text-[15px] leading-6 text-zinc-300">
+                                {cardSummary}
+                              </p>
+                            ) : null}
+
+                            <div className="mt-3 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
+                              <CompactStat
+                                label="Hari"
+                                value={formatDayName(session.day)}
+                              />
+                              <CompactStat
+                                label="Durasi"
+                                value={session.planned_duration_min != null ? `${Math.round(session.planned_duration_min)} menit` : "-"}
+                              />
+                              <CompactStat
+                                label="Target"
+                                value={buildSessionTargetValue(session)}
+                              />
+                              <CompactStat
+                                label="Status"
+                                value={localizeSessionStatus(session.status)}
+                              />
+                            </div>
                           </div>
+                        </Panel>
+                      );
+                    })}
 
-                          <h3 className="mt-3 text-[1.28rem] font-semibold tracking-tight text-zinc-50 sm:text-[1.42rem]">
-                            {buildSessionHeadline(session)}
-                          </h3>
-
-                          {cardSummary ? (
-                            <p className="mt-1.5 text-[15px] leading-6 text-zinc-300">
-                              {cardSummary}
-                            </p>
-                          ) : null}
-
-                          <div className="mt-3 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4">
-                            <CompactStat
-                              label="Hari"
-                              value={formatDayName(session.day)}
-                            />
-                            <CompactStat
-                              label="Durasi"
-                              value={session.planned_duration_min != null ? `${Math.round(session.planned_duration_min)} menit` : "-"}
-                            />
-                            <CompactStat
-                              label="Target"
-                              value={buildSessionTargetValue(session)}
-                            />
-                            <CompactStat
-                              label="Status"
-                              value={localizeSessionStatus(session.status)}
-                            />
-                          </div>
-                        </div>
-                      </Panel>
-                    );
-                  })
+                    <WeeklyReviewCard
+                      canGenerate={canGenerateSelectedWeekReview}
+                      generating={generatingReviewWeekId === selectedWeek.id}
+                      onGenerate={(forceRegenerate) => handleGenerateWeekReview(selectedWeek, forceRegenerate)}
+                      review={selectedWeek.evaluation ?? null}
+                      week={selectedWeek}
+                    />
+                  </>
                 ) : (
                   <Panel>
                     <EmptyState
@@ -705,6 +772,148 @@ function WeekActionButton({
   );
 }
 
+function WeeklyReviewCard({
+  canGenerate,
+  generating,
+  onGenerate,
+  review,
+  week,
+}: {
+  canGenerate: boolean;
+  generating: boolean;
+  onGenerate: (forceRegenerate: boolean) => void;
+  review: WeeklyEvaluationResponse | null;
+  week: TrainingWeekResponse;
+}) {
+  if (review === null) {
+    return (
+      <Panel>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.22em] text-sky-300">Weekly review</p>
+            <h3 className="mt-2 text-xl font-semibold tracking-tight text-zinc-50">
+              Evaluasi minggu {week.week_number}
+            </h3>
+            <p className="mt-2 text-sm leading-6 text-zinc-400">
+              {canGenerate
+                ? "Semua sesi utama minggu ini sudah punya status final."
+                : "Selesaikan atau tandai semua sesi non-rest minggu ini terlebih dahulu."}
+            </p>
+          </div>
+          <WeekActionButton
+            disabled={!canGenerate || generating}
+            onClick={() => onGenerate(false)}
+          >
+            {generating ? "Membuat review..." : "Generate review"}
+          </WeekActionButton>
+        </div>
+      </Panel>
+    );
+  }
+
+  const findings = review.key_findings ?? [];
+
+  return (
+    <Panel>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.22em] text-sky-300">Weekly review</p>
+            <h3 className="mt-2 text-xl font-semibold tracking-tight text-zinc-50">
+              Evaluasi minggu {week.week_number}
+            </h3>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <span className={`rounded-full px-3 py-1 text-xs ${getAdaptationToneClassName(review.adaptation_recommendation)}`}>
+                {localizeAdaptationAction(review.adaptation_recommendation)}
+              </span>
+              <span className={`rounded-full px-3 py-1 text-xs ${getReviewRiskClassName(review.risk_level)}`}>
+                Risiko {localizeRiskLevel(review.risk_level)}
+              </span>
+              {review.is_stale ? (
+                <span className="rounded-full bg-amber-950/40 px-3 py-1 text-xs text-amber-200">
+                  Perlu update
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <WeekActionButton
+            variant="secondary"
+            disabled={!canGenerate || generating}
+            onClick={() => onGenerate(true)}
+          >
+            {generating ? "Memproses..." : review.is_stale ? "Generate ulang" : "Refresh review"}
+          </WeekActionButton>
+        </div>
+
+        {review.is_stale ? (
+          <div className="rounded-2xl border border-amber-900/70 bg-amber-950/25 px-4 py-3 text-sm leading-6 text-amber-100/90">
+            Data sesi berubah setelah review terakhir dibuat.
+          </div>
+        ) : null}
+
+        {review.summary ? (
+          <p className="text-sm leading-6 text-zinc-300">{review.summary}</p>
+        ) : null}
+
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <ReviewStat label="Completion" value={formatRatioAsPercent(review.completion_rate)} />
+          <ReviewStat
+            label="Volume"
+            value={formatReviewDistance(review.actual_distance_km, review.planned_distance_km)}
+          />
+          <ReviewStat
+            label="Key skip"
+            value={`${review.skipped_key_session_count ?? 0}`}
+          />
+          <ReviewStat
+            label="Pace"
+            value={formatPaceSeconds(review.avg_pace)}
+          />
+        </div>
+
+        {findings.length > 0 ? (
+          <ul className="space-y-2 text-sm leading-6 text-zinc-300">
+            {findings.map((finding) => (
+              <li key={finding} className="flex gap-2">
+                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-300" />
+                <span>{finding}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        <div className="grid gap-3 lg:grid-cols-2">
+          {review.next_week_focus ? (
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-950/45 px-4 py-3">
+              <div className="text-xs uppercase tracking-[0.18em] text-zinc-600">Fokus berikutnya</div>
+              <p className="mt-2 text-sm leading-6 text-zinc-300">{review.next_week_focus}</p>
+            </div>
+          ) : null}
+          {review.coach_note ? (
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-950/45 px-4 py-3">
+              <div className="text-xs uppercase tracking-[0.18em] text-zinc-600">Coach note</div>
+              <p className="mt-2 text-sm leading-6 text-zinc-300">{review.coach_note}</p>
+            </div>
+          ) : null}
+        </div>
+
+        {review.generated_at ? (
+          <p className="text-xs text-zinc-600">Dibuat {formatReviewGeneratedAt(review.generated_at)}</p>
+        ) : null}
+      </div>
+    </Panel>
+  );
+}
+
+function ReviewStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl border border-zinc-800 bg-zinc-950/55 px-3 py-2.5">
+      <div className="text-xs uppercase tracking-[0.18em] text-zinc-600">{label}</div>
+      <div className="mt-1 text-[15px] font-medium text-zinc-100">{value}</div>
+    </div>
+  );
+}
+
 function CompactStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-[1rem] border border-zinc-800 bg-zinc-950/55 px-3 py-2">
@@ -793,6 +1002,82 @@ function getSessionCardSummary(session: TrainingWeekResponse["sessions"][number]
   }
 
   return `${normalized.slice(0, 117).trimEnd()}...`;
+}
+
+function isWeeklyReviewReady(week: TrainingWeekResponse) {
+  const nonRestSessions = week.sessions.filter((session) => session.session_type !== "rest");
+
+  return (
+    nonRestSessions.length > 0 &&
+    nonRestSessions.every((session) => session.status.toLowerCase() !== "planned")
+  );
+}
+
+function formatRatioAsPercent(value?: number | null) {
+  if (value == null) {
+    return "-";
+  }
+
+  return `${Math.round(value * 100)}%`;
+}
+
+function formatReviewDistance(actual?: number | null, planned?: number | null) {
+  if (actual == null && planned == null) {
+    return "-";
+  }
+
+  if (actual != null && planned != null) {
+    return `${formatDistanceKm(actual)} / ${formatDistanceKm(planned)} km`;
+  }
+
+  if (actual != null) {
+    return `${formatDistanceKm(actual)} km`;
+  }
+
+  return `${formatDistanceKm(planned ?? 0)} km target`;
+}
+
+function formatPaceSeconds(value?: number | null) {
+  if (value == null) {
+    return "-";
+  }
+
+  const totalSeconds = Math.round(value);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = `${totalSeconds % 60}`.padStart(2, "0");
+  return `${minutes}:${seconds} /km`;
+}
+
+function localizeRiskLevel(value?: string | null) {
+  const labels: Record<string, string> = {
+    high: "tinggi",
+    low: "rendah",
+    medium: "sedang",
+  };
+
+  if (!value) {
+    return "-";
+  }
+
+  return labels[value.toLowerCase()] || value;
+}
+
+function getReviewRiskClassName(value?: string | null) {
+  switch ((value || "").toLowerCase()) {
+    case "high":
+      return "bg-red-950/40 text-red-200";
+    case "medium":
+      return "bg-amber-950/40 text-amber-200";
+    default:
+      return "bg-emerald-950/40 text-emerald-200";
+  }
+}
+
+function formatReviewGeneratedAt(value: string) {
+  return new Intl.DateTimeFormat("id-ID", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(value));
 }
 
 function formatDateLong(value: string) {

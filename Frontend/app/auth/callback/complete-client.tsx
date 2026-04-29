@@ -39,15 +39,18 @@ export function CompleteClient({
       return;
     }
 
+    const resolvedAthleteId = athleteId;
+    const resolvedUserId = userId;
+
     async function completeLogin() {
       saveAuthSession({
-        athleteId,
+        athleteId: resolvedAthleteId,
         loggedInAt: new Date().toISOString(),
-        userId,
+        userId: resolvedUserId,
       });
 
       try {
-        const user = await fetchApi<UserDetailResponse>(`/users/${userId}`);
+        const user = await fetchApi<UserDetailResponse>(`/users/${resolvedUserId}`);
         router.replace(needsProfileOnboarding(user) ? "/profile?onboarding=1" : "/dashboard");
       } catch {
         router.replace("/dashboard");

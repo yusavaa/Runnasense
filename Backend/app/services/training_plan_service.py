@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from itertools import combinations
 
@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.enums import (
     BlockType,
+    ProgressTrend,
+    RiskLevel,
     SessionPriority,
     SessionStatus,
     SessionType,
@@ -17,12 +19,17 @@ from app.enums import (
     TrainingPhase,
     TrainingPlanStatus,
 )
+from app.models.evaluation import WeeklyEvaluation
 from app.models.training_plan import TrainingPlan
 from app.models.training_session import TrainingSession
 from app.models.training_session_block import TrainingSessionBlock
 from app.models.training_week import TrainingWeek
 from app.models.user import User
-from app.prompts import generate_training_plan_prompt, generate_training_week_sessions_prompt
+from app.prompts import (
+    generate_training_plan_prompt,
+    generate_training_week_sessions_prompt,
+    generate_weekly_performance_review_prompt,
+)
 from app.schemas.training_plan import (
     TrainingPlanGenerateRequest,
     TrainingSessionAttachActivityRequest,
@@ -187,6 +194,62 @@ def generate_week_sessions(
     }
 
 
+def generate_weekly_review(
+    db: Session,
+    *,
+    week_id: int,
+    force_regenerate: bool = False,
+) -> dict:
+    week = _get_training_week_for_review(db, week_id)
+    if week is None:
+        raise ValueError("Training week not found")
+    if week.plan is None or week.plan.user is None or week.plan.user.profile is None:
+        raise ValueError("Training week is missing plan, user, or profile context")
+
+    existing_evaluation = week.evaluation
+    if existing_evaluation is not None and not force_regenerate and not existing_evaluation.is_stale:
+        return {
+            "model": existing_evaluation.model or "stored_weekly_review",
+            "evaluation": existing_evaluation,
+        }
+
+    _validate_weekly_review_ready(week)
+    metrics = _build_weekly_review_metrics(week)
+    context = _build_weekly_review_input(
+        plan=week.plan,
+        week=week,
+        profile=week.plan.user.profile,
+        metrics=metrics,
+    )
+    llm_result = llm_service.analyze_json_prompt(
+        prompt=generate_weekly_performance_review_prompt(),
+        context=context,
+    )
+    review_output = _normalize_weekly_review_output(llm_result["parsed"], metrics)
+
+    evaluation = existing_evaluation or WeeklyEvaluation(
+        user_id=week.plan.user_id,
+        week_id=week.id,
+    )
+    if existing_evaluation is None:
+        db.add(evaluation)
+
+    _apply_weekly_review_to_evaluation(
+        evaluation=evaluation,
+        metrics=metrics,
+        review_output=review_output,
+        model=llm_result["model"],
+        raw_output=llm_result["raw_output"],
+    )
+
+    db.commit()
+    db.refresh(evaluation)
+    return {
+        "model": llm_result["model"],
+        "evaluation": evaluation,
+    }
+
+
 def update_training_session(db: Session, session_id: int, payload: TrainingSessionUpdateRequest) -> TrainingSession | None:
     stmt = (
         select(TrainingSession)
@@ -254,6 +317,7 @@ def update_training_session(db: Session, session_id: int, payload: TrainingSessi
 
     if session.week is not None:
         _refresh_week_actual_distance_km(session.week)
+        _mark_week_review_stale(db, session.week.id)
 
     db.commit()
     db.refresh(session)
@@ -322,6 +386,7 @@ def attach_activity_to_training_session(
 
     if session.week is not None:
         _refresh_week_actual_distance_km(session.week)
+        _mark_week_review_stale(db, session.week.id)
 
     db.commit()
     db.refresh(session)
@@ -468,6 +533,434 @@ def _build_profile_context(profile) -> dict:
         "max_heart_rate": profile.max_heart_rate,
         "resting_heart_rate": profile.resting_heart_rate,
     }
+
+
+def _validate_weekly_review_ready(week: TrainingWeek) -> None:
+    non_rest_sessions = _get_non_rest_sessions(week)
+    if not non_rest_sessions:
+        raise ValueError("Weekly review requires at least one non-rest session")
+
+    planned_sessions = [
+        session
+        for session in non_rest_sessions
+        if (session.status or SessionStatus.PLANNED.value).lower() == SessionStatus.PLANNED.value
+    ]
+    if planned_sessions:
+        raise ValueError("Weekly review can be generated after all non-rest sessions are completed, partial, or skipped")
+
+
+def _build_weekly_review_input(*, plan: TrainingPlan, week: TrainingWeek, profile, metrics: dict) -> dict:
+    week_start_date = None
+    week_end_date = None
+    try:
+        week_start_date, week_end_date = _resolve_training_week_date_range(plan, week.week_number)
+    except ValueError:
+        pass
+
+    return {
+        "profile": _build_profile_context(profile),
+        "plan": {
+            "goal": plan.goal,
+            "goal_date": plan.goal_date.isoformat() if plan.goal_date else None,
+            "duration_weeks": plan.duration_weeks,
+            "week_number": week.week_number,
+            "weeks_remaining": max((plan.duration_weeks or 0) - (week.week_number or 0), 0),
+        },
+        "week": {
+            "id": week.id,
+            "week_number": week.week_number,
+            "phase": week.phase,
+            "target_distance_km": round(week.target_distance_km or 0.0, 1),
+            "actual_distance_km": round(week.actual_distance_km or 0.0, 1) if week.actual_distance_km else None,
+            "week_start_date": week_start_date.isoformat() if week_start_date else None,
+            "week_end_date": week_end_date.isoformat() if week_end_date else None,
+            "focus": week.focus,
+            "notes": week.notes,
+            "adaptation_action_used_for_this_week": week.adaptation_action,
+            "adaptation_reason_used_for_this_week": week.adaptation_reason,
+        },
+        "weekly_metrics": metrics,
+    }
+
+
+def _build_weekly_review_metrics(week: TrainingWeek) -> dict:
+    non_rest_sessions = _get_non_rest_sessions(week)
+    completed_sessions = [
+        session
+        for session in non_rest_sessions
+        if (session.status or "").lower() == SessionStatus.COMPLETED.value
+    ]
+    partial_sessions = [
+        session
+        for session in non_rest_sessions
+        if (session.status or "").lower() == SessionStatus.PARTIAL.value
+    ]
+    skipped_sessions = [
+        session
+        for session in non_rest_sessions
+        if (session.status or "").lower() == SessionStatus.SKIPPED.value
+    ]
+    completed_like_sessions = [session for session in non_rest_sessions if _is_session_completed(session)]
+    planned_distance = sum(float(session.planned_distance_km or 0.0) for session in non_rest_sessions)
+    actual_distance = sum(_get_session_actual_distance_km(session) for session in completed_like_sessions)
+    planned_load = sum(float(calculate_default_planned_load(session) or 0.0) for session in non_rest_sessions)
+    actual_load = sum(float(calculate_actual_load(session) or 0.0) for session in completed_like_sessions)
+    completion_points = sum(_get_session_completion_credit(session) for session in non_rest_sessions)
+    skipped_key_sessions = [
+        _build_weekly_review_session_summary(session)
+        for session in skipped_sessions
+        if _is_key_training_session(session)
+    ]
+
+    completion_rate = round(completion_points / len(non_rest_sessions), 2) if non_rest_sessions else None
+    distance_completion_ratio = round(actual_distance / planned_distance, 2) if planned_distance > 0 else None
+    load_completion_ratio = round(actual_load / planned_load, 2) if planned_load > 0 and actual_load > 0 else None
+    avg_pace = _calculate_weighted_average_actual_pace(completed_like_sessions)
+    avg_rpe = _calculate_average_actual_rpe(completed_like_sessions)
+    fatigue_score = _calculate_weekly_fatigue_score(
+        avg_rpe=avg_rpe,
+        load_completion_ratio=load_completion_ratio,
+        partial_count=len(partial_sessions),
+        skipped_count=len(skipped_sessions),
+        planned_count=len(non_rest_sessions),
+    )
+
+    recommended_action = _recommend_weekly_adaptation_action(
+        week=week,
+        completion_rate=completion_rate,
+        distance_completion_ratio=distance_completion_ratio,
+        load_completion_ratio=load_completion_ratio,
+        skipped_key_session_count=len(skipped_key_sessions),
+        partial_session_count=len(partial_sessions),
+    )
+    trend = _classify_weekly_trend(
+        completion_rate=completion_rate,
+        distance_completion_ratio=distance_completion_ratio,
+        recommended_action=recommended_action,
+    )
+    risk_level = _classify_weekly_risk(
+        recommended_action=recommended_action,
+        fatigue_score=fatigue_score,
+        skipped_key_session_count=len(skipped_key_sessions),
+        load_completion_ratio=load_completion_ratio,
+    )
+
+    return {
+        "has_sessions": bool(non_rest_sessions),
+        "week_number": week.week_number,
+        "phase": week.phase,
+        "planned_session_count": len(non_rest_sessions),
+        "completed_session_count": len(completed_sessions),
+        "partial_session_count": len(partial_sessions),
+        "skipped_session_count": len(skipped_sessions),
+        "completion_rate": completion_rate,
+        "planned_distance_km": round(planned_distance, 1),
+        "actual_distance_km": round(actual_distance, 1),
+        "distance_completion_ratio": distance_completion_ratio,
+        "planned_load": round(planned_load, 2),
+        "actual_load": round(actual_load, 2),
+        "load_completion_ratio": load_completion_ratio,
+        "avg_pace_sec_per_km": avg_pace,
+        "avg_rpe": avg_rpe,
+        "avg_compliance_score": round((completion_rate or 0.0) * 100, 1),
+        "fatigue_score": fatigue_score,
+        "skipped_key_session_count": len(skipped_key_sessions),
+        "skipped_key_sessions": skipped_key_sessions,
+        "recommended_action": recommended_action,
+        "trend": trend.value,
+        "risk_level": risk_level.value,
+        "sessions": [_build_weekly_review_session_summary(session) for session in non_rest_sessions],
+    }
+
+
+def _build_weekly_review_session_summary(session: TrainingSession) -> dict:
+    planned_load = calculate_default_planned_load(session)
+    actual_load = calculate_actual_load(session) if _is_session_completed(session) else None
+    linked_activity = session.linked_activity
+
+    return {
+        "id": session.id,
+        "day": session.day,
+        "session_type": session.session_type,
+        "priority": session.priority,
+        "status": session.status,
+        "is_key_session": _is_key_training_session(session),
+        "planned_distance_km": round(float(session.planned_distance_km or 0.0), 1)
+        if session.planned_distance_km is not None
+        else None,
+        "actual_distance_km": round(_get_session_actual_distance_km(session), 1)
+        if _is_session_completed(session)
+        else None,
+        "distance_completion_ratio": _round_optional(_get_session_distance_completion_ratio(session), 2),
+        "planned_duration_min": round(float(session.planned_duration_min), 1)
+        if session.planned_duration_min is not None
+        else None,
+        "actual_duration_min": round(float(session.actual_duration_min), 1)
+        if session.actual_duration_min is not None
+        else None,
+        "planned_load": round(float(planned_load), 2) if planned_load is not None else None,
+        "actual_load": round(float(actual_load), 2) if actual_load is not None else None,
+        "target_rpe_range": _format_optional_range(session.target_rpe_min, session.target_rpe_max),
+        "actual_rpe": session.actual_rpe,
+        "target_hr_range": _format_optional_range(session.target_hr_min, session.target_hr_max),
+        "actual_avg_hr": round(float(session.actual_avg_hr), 1) if session.actual_avg_hr is not None else None,
+        "actual_avg_pace": session.actual_avg_pace,
+        "linked_activity_id": session.linked_activity_id,
+        "linked_activity_name": getattr(linked_activity, "name", None) if linked_activity is not None else None,
+        "goal": session.goal,
+        "actual_notes": session.actual_notes,
+    }
+
+
+def _normalize_weekly_review_output(parsed: dict, metrics: dict) -> dict:
+    recommended_action = metrics.get("recommended_action") or "progress_as_planned"
+    raw_findings = parsed.get("key_findings")
+    key_findings = []
+    if isinstance(raw_findings, list):
+        key_findings = [_as_string(item) for item in raw_findings]
+        key_findings = [item for item in key_findings if item]
+
+    if not key_findings:
+        key_findings = _build_default_weekly_key_findings(metrics)
+
+    raw_recommendation = _as_string(parsed.get("adaptation_recommendation"))
+    adaptation_recommendation = raw_recommendation if raw_recommendation == recommended_action else recommended_action
+
+    return {
+        "summary": _as_string(parsed.get("summary")) or _build_default_weekly_summary(metrics),
+        "key_findings": key_findings[:4],
+        "adaptation_recommendation": adaptation_recommendation,
+        "next_week_focus": _as_string(parsed.get("next_week_focus")) or _build_default_next_week_focus(metrics),
+        "coach_note": _as_string(parsed.get("coach_note")),
+    }
+
+
+def _apply_weekly_review_to_evaluation(
+    *,
+    evaluation: WeeklyEvaluation,
+    metrics: dict,
+    review_output: dict,
+    model: str,
+    raw_output: str,
+) -> None:
+    trend = _enum_member_from_value(ProgressTrend, metrics.get("trend")) or ProgressTrend.STABLE
+    risk_level = _enum_member_from_value(RiskLevel, metrics.get("risk_level")) or RiskLevel.LOW
+
+    evaluation.completion_rate = metrics.get("completion_rate")
+    evaluation.total_distance_km = metrics.get("actual_distance_km")
+    evaluation.planned_distance_km = metrics.get("planned_distance_km")
+    evaluation.actual_distance_km = metrics.get("actual_distance_km")
+    evaluation.avg_pace = metrics.get("avg_pace_sec_per_km")
+    evaluation.avg_compliance_score = metrics.get("avg_compliance_score")
+    evaluation.fatigue_score = metrics.get("fatigue_score")
+    evaluation.planned_session_count = metrics.get("planned_session_count")
+    evaluation.completed_session_count = metrics.get("completed_session_count")
+    evaluation.partial_session_count = metrics.get("partial_session_count")
+    evaluation.skipped_session_count = metrics.get("skipped_session_count")
+    evaluation.skipped_key_session_count = metrics.get("skipped_key_session_count")
+    evaluation.planned_load = metrics.get("planned_load")
+    evaluation.actual_load = metrics.get("actual_load")
+    evaluation.distance_completion_ratio = metrics.get("distance_completion_ratio")
+    evaluation.load_completion_ratio = metrics.get("load_completion_ratio")
+    evaluation.trend = trend
+    evaluation.risk_level = risk_level
+    evaluation.summary = review_output.get("summary")
+    evaluation.adaptation_recommendation = review_output.get("adaptation_recommendation")
+    evaluation.key_findings = review_output.get("key_findings") or []
+    evaluation.next_week_focus = review_output.get("next_week_focus")
+    evaluation.coach_note = review_output.get("coach_note")
+    evaluation.metrics_snapshot = metrics
+    evaluation.llm_output = {
+        "raw_output": raw_output,
+        "parsed": review_output,
+    }
+    evaluation.model = model
+    evaluation.generated_at = datetime.now(timezone.utc)
+    evaluation.is_stale = False
+
+
+def _recommend_weekly_adaptation_action(
+    *,
+    week: TrainingWeek,
+    completion_rate: float | None,
+    distance_completion_ratio: float | None,
+    load_completion_ratio: float | None,
+    skipped_key_session_count: int,
+    partial_session_count: int,
+) -> str:
+    completion = completion_rate if completion_rate is not None else 0.0
+    distance = distance_completion_ratio if distance_completion_ratio is not None else completion
+    high_effort = load_completion_ratio is not None and load_completion_ratio > 1.15
+
+    if (
+        (week.phase or "").lower() == TrainingPhase.BASE.value
+        and (completion < 0.85 or distance < 0.85)
+        and skipped_key_session_count > 0
+    ):
+        return "extend_base"
+    if completion < 0.70 or distance < 0.75 or skipped_key_session_count >= 2:
+        return "reduce_load"
+    if high_effort or completion < 0.85 or distance < 0.90 or skipped_key_session_count > 0 or partial_session_count > 0:
+        return "hold_load"
+    return "progress_as_planned"
+
+
+def _classify_weekly_trend(
+    *,
+    completion_rate: float | None,
+    distance_completion_ratio: float | None,
+    recommended_action: str,
+) -> ProgressTrend:
+    completion = completion_rate if completion_rate is not None else 0.0
+    distance = distance_completion_ratio if distance_completion_ratio is not None else completion
+
+    if recommended_action in {"reduce_load", "extend_base"} or completion < 0.70 or distance < 0.75:
+        return ProgressTrend.DECLINING
+    if completion >= 0.90 and distance >= 0.90 and recommended_action == "progress_as_planned":
+        return ProgressTrend.IMPROVING
+    return ProgressTrend.STABLE
+
+
+def _classify_weekly_risk(
+    *,
+    recommended_action: str,
+    fatigue_score: float,
+    skipped_key_session_count: int,
+    load_completion_ratio: float | None,
+) -> RiskLevel:
+    if recommended_action == "reduce_load" or fatigue_score >= 70 or skipped_key_session_count >= 2:
+        return RiskLevel.HIGH
+    if (
+        recommended_action in {"hold_load", "extend_base"}
+        or fatigue_score >= 50
+        or skipped_key_session_count > 0
+        or (load_completion_ratio is not None and load_completion_ratio > 1.15)
+    ):
+        return RiskLevel.MEDIUM
+    return RiskLevel.LOW
+
+
+def _calculate_weekly_fatigue_score(
+    *,
+    avg_rpe: float | None,
+    load_completion_ratio: float | None,
+    partial_count: int,
+    skipped_count: int,
+    planned_count: int,
+) -> float:
+    score = 25.0
+    if avg_rpe is not None:
+        score += max(avg_rpe - 5.0, 0.0) * 8.0
+    if load_completion_ratio is not None and load_completion_ratio > 1.0:
+        score += min((load_completion_ratio - 1.0) * 80.0, 20.0)
+    if planned_count > 0:
+        score += (partial_count / planned_count) * 15.0
+        score += (skipped_count / planned_count) * 20.0
+    return round(max(0.0, min(score, 100.0)), 1)
+
+
+def _calculate_weighted_average_actual_pace(sessions: list[TrainingSession]) -> float | None:
+    weighted_seconds = 0.0
+    weighted_distance = 0.0
+    for session in sessions:
+        if session.actual_avg_pace_sec_per_km is None:
+            continue
+        actual_distance = _get_session_actual_distance_km(session)
+        if actual_distance <= 0:
+            continue
+        weighted_seconds += float(session.actual_avg_pace_sec_per_km) * actual_distance
+        weighted_distance += actual_distance
+
+    if weighted_distance <= 0:
+        return None
+    return round(weighted_seconds / weighted_distance, 1)
+
+
+def _calculate_average_actual_rpe(sessions: list[TrainingSession]) -> float | None:
+    values = [float(session.actual_rpe) for session in sessions if session.actual_rpe is not None]
+    if not values:
+        return None
+    return round(sum(values) / len(values), 1)
+
+
+def _build_default_weekly_summary(metrics: dict) -> str:
+    completion_rate = metrics.get("completion_rate")
+    distance_ratio = metrics.get("distance_completion_ratio")
+    action = metrics.get("recommended_action") or "progress_as_planned"
+    completion_text = f"{round(completion_rate * 100)}%" if completion_rate is not None else "belum terukur"
+    distance_text = f"{round(distance_ratio * 100)}%" if distance_ratio is not None else "belum terukur"
+    return (
+        f"Minggu ini mencapai completion {completion_text} dan rasio jarak {distance_text}. "
+        f"Rekomendasi adaptasi berikutnya adalah {action.replace('_', ' ')}."
+    )
+
+
+def _build_default_weekly_key_findings(metrics: dict) -> list[str]:
+    findings = [
+        f"{metrics.get('completed_session_count', 0)} dari {metrics.get('planned_session_count', 0)} sesi selesai penuh.",
+        f"Volume aktual {metrics.get('actual_distance_km', 0)} km dari rencana {metrics.get('planned_distance_km', 0)} km.",
+    ]
+    skipped_key_count = metrics.get("skipped_key_session_count", 0)
+    if skipped_key_count:
+        findings.append(f"{skipped_key_count} key session terlewat dan perlu memengaruhi adaptasi minggu berikutnya.")
+    return findings
+
+
+def _build_default_next_week_focus(metrics: dict) -> str:
+    action = metrics.get("recommended_action")
+    if action == "reduce_load":
+        return "Turunkan beban dan prioritaskan sesi easy agar konsistensi kembali stabil."
+    if action == "extend_base":
+        return "Perpanjang fokus base dengan volume konservatif sebelum menaikkan intensitas."
+    if action == "hold_load":
+        return "Tahan kenaikan beban dan pastikan key session berikutnya bisa dieksekusi dengan kualitas baik."
+    return "Lanjutkan progres sesuai rencana sambil menjaga easy run tetap ringan."
+
+
+def _get_non_rest_sessions(week: TrainingWeek) -> list[TrainingSession]:
+    return [
+        session
+        for session in week.sessions
+        if (session.session_type or "").lower() != SessionType.REST.value
+    ]
+
+
+def _is_key_training_session(session: TrainingSession) -> bool:
+    return (
+        (session.priority or "").lower() == SessionPriority.HIGH.value
+        or (session.session_type or "").lower() in KEY_SESSION_TYPES
+    )
+
+
+def _mark_week_review_stale(db: Session, week_id: int) -> None:
+    evaluation = db.scalar(select(WeeklyEvaluation).where(WeeklyEvaluation.week_id == week_id))
+    if evaluation is not None:
+        evaluation.is_stale = True
+
+
+def _format_optional_range(start, end) -> str | None:
+    if start is None and end is None:
+        return None
+    return f"{start if start is not None else '-'}-{end if end is not None else '-'}"
+
+
+def _round_optional(value, digits: int):
+    if value is None:
+        return None
+    return round(float(value), digits)
+
+
+def _enum_member_from_value(enum_class, value):
+    if isinstance(value, enum_class):
+        return value
+    text = _as_string(value)
+    if text is None:
+        return None
+    normalized = text.strip().lower()
+    for member in enum_class:
+        if member.value == normalized or member.name.lower() == normalized:
+            return member
+    return None
 
 
 def _inject_actuals_from_planned(session: TrainingSession, payload: TrainingSessionUpdateRequest) -> None:
@@ -1128,6 +1621,7 @@ def _replace_week_sessions(*, db: Session, week: TrainingWeek, sessions_payload:
             db.add(block)
 
     week.actual_distance_km = None
+    _mark_week_review_stale(db, week.id)
     db.flush()
     _sort_week_sessions(week)
 
@@ -1295,8 +1789,29 @@ def _get_training_plan_for_generation(db: Session, plan_id: int) -> TrainingPlan
     return _sort_training_plan(db.scalar(stmt))
 
 
+def _get_training_week_for_review(db: Session, week_id: int) -> TrainingWeek | None:
+    stmt = (
+        select(TrainingWeek)
+        .options(
+            joinedload(TrainingWeek.plan)
+            .joinedload(TrainingPlan.user)
+            .joinedload(User.profile),
+            selectinload(TrainingWeek.sessions).joinedload(TrainingSession.linked_activity),
+            selectinload(TrainingWeek.sessions).selectinload(TrainingSession.blocks),
+            joinedload(TrainingWeek.evaluation),
+        )
+        .where(TrainingWeek.id == week_id)
+    )
+    week = db.scalar(stmt)
+    if week is not None:
+        _sort_week_sessions(week)
+    return week
+
+
 def _base_training_plan_query():
     return select(TrainingPlan).options(
+        selectinload(TrainingPlan.weeks)
+        .joinedload(TrainingWeek.evaluation),
         selectinload(TrainingPlan.weeks)
         .selectinload(TrainingWeek.sessions)
         .joinedload(TrainingSession.linked_activity),

@@ -12,6 +12,8 @@ from app.schemas.training_plan import (
     TrainingSessionWeekActivitiesResponse,
     TrainingWeekGenerateSessionsRequest,
     TrainingWeekGenerateSessionsResponse,
+    TrainingWeekReviewGenerateRequest,
+    TrainingWeekReviewGenerateResponse,
 )
 from app.services import training_plan_service, user_service
 from app.services.llm_service import LLMServiceError
@@ -111,6 +113,29 @@ def attach_activity_to_training_session(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Training session not found")
     return session
+
+
+@router.post("/weeks/{week_id}/review", response_model=TrainingWeekReviewGenerateResponse)
+def generate_training_week_review(
+    week_id: int,
+    payload: TrainingWeekReviewGenerateRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        return training_plan_service.generate_weekly_review(
+            db,
+            week_id=week_id,
+            force_regenerate=payload.force_regenerate,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except LLMServiceError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.post("/{plan_id}/weeks/{week_number}/generate-sessions", response_model=TrainingWeekGenerateSessionsResponse)

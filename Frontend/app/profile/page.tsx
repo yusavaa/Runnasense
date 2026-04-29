@@ -1,6 +1,6 @@
 "use client";
 
-import { type WheelEvent as ReactWheelEvent, useEffect, useState } from "react";
+import { Suspense, type WheelEvent as ReactWheelEvent, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { AppHeader } from "@/components/app-header";
@@ -92,6 +92,14 @@ const EMPTY_STATS: UserStatsResponse = {
 };
 
 export default function ProfilePage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-zinc-950 text-zinc-100" />}>
+      <ProfilePageContent />
+    </Suspense>
+  );
+}
+
+function ProfilePageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isOnboarding = searchParams.get("onboarding") === "1";
@@ -721,13 +729,13 @@ function parseOptionalDurationToSeconds(value: string): number | null {
     return null;
   }
 
-  const match = normalized.match(/^(?<minutes>\d{1,2}):(?<seconds>\d{2})$/);
-  if (!match?.groups) {
+  const match = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) {
     return null;
   }
 
-  const minutes = Number.parseInt(match.groups.minutes, 10);
-  const seconds = Number.parseInt(match.groups.seconds, 10);
+  const minutes = Number.parseInt(match[1], 10);
+  const seconds = Number.parseInt(match[2], 10);
   if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || seconds < 0 || seconds > 59) {
     return null;
   }
@@ -771,7 +779,7 @@ function normalizePreferredTrainingDays(value: string[] | null | undefined): str
     return [];
   }
 
-  const allowedValues = new Set(DAY_OPTIONS.map((option) => option.value));
+  const allowedValues = new Set<string>(DAY_OPTIONS.map((option) => option.value));
   const normalized = value.filter((item): item is string => typeof item === "string" && allowedValues.has(item));
 
   return DAY_OPTIONS.map((option) => option.value).filter((day) => normalized.includes(day));

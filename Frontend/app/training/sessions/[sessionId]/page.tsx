@@ -63,6 +63,7 @@ export default function TrainingSessionDetailPage() {
       router.replace("/");
       return;
     }
+    const activeSession = authSession;
 
     const sessionIdParam = Array.isArray(params.sessionId)
       ? params.sessionId[0]
@@ -77,7 +78,7 @@ export default function TrainingSessionDetailPage() {
 
     async function loadSessionDetail() {
       try {
-        const plan = await fetchActiveTrainingPlan(authSession.userId);
+        const plan = await fetchActiveTrainingPlan(activeSession.userId);
         if (!active) {
           return;
         }
