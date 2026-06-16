@@ -43,10 +43,10 @@ export function ActivityMap({
   const defaultCenter: [number, number] = positions[0] ?? [-6.2, 106.8];
   const resolvedContainerClassName =
     containerClassName ??
-    "relative h-[260px] w-full overflow-hidden rounded-[1.75rem] border border-zinc-800 bg-zinc-900/80";
+    "relative z-0 isolate h-[260px] w-full overflow-hidden rounded-[1.75rem] border border-zinc-800 bg-zinc-900/80";
   const resolvedMapClassName =
     mapClassName ??
-    "[&_.leaflet-tile]:brightness-[0.2] [&_.leaflet-tile]:contrast-[1.15] [&_.leaflet-tile]:grayscale [&_.leaflet-tile]:saturate-[0.5]";
+    "z-0 [&_.leaflet-tile]:brightness-[0.2] [&_.leaflet-tile]:contrast-[1.15] [&_.leaflet-tile]:grayscale [&_.leaflet-tile]:saturate-[0.5]";
   const resolvedOverlayClassName =
     overlayClassName ??
     "pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(250,204,21,0.08),transparent_42%),linear-gradient(180deg,rgba(9,9,11,0.06),rgba(9,9,11,0.22))]";

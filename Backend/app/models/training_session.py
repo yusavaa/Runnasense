@@ -10,7 +10,6 @@ from app.enums import SessionPriority, SessionStatus, SessionType
 
 if TYPE_CHECKING:
     from app.models.activity import Activity
-    from app.models.session_comparasion import SessionComparison
     from app.models.training_session_block import TrainingSessionBlock
     from app.models.training_week import TrainingWeek
 
@@ -60,8 +59,4 @@ class TrainingSession(Base):
         back_populates="session",
         cascade="all, delete-orphan",
         order_by="TrainingSessionBlock.order_index",
-    )
-    session_comparisons: Mapped[list["SessionComparison"]] = relationship(
-        "SessionComparison",
-        back_populates="session",
     )

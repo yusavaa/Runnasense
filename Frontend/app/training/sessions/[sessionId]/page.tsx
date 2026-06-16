@@ -49,7 +49,10 @@ export default function TrainingSessionDetailPage() {
   const [loading, setLoading] = useState(true);
   const [loadingWeekActivities, setLoadingWeekActivities] = useState(true);
   const [linkingActivityId, setLinkingActivityId] = useState<number | null>(null);
+  const [markingSkipped, setMarkingSkipped] = useState(false);
+  const [savingActualNotes, setSavingActualNotes] = useState(false);
   const [selectedActivityId, setSelectedActivityId] = useState<number | null>(null);
+  const [actualNotesDraft, setActualNotesDraft] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [activitiesErrorMessage, setActivitiesErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -103,6 +106,7 @@ export default function TrainingSessionDetailPage() {
           session: result.session,
           week: result.week,
         });
+        setActualNotesDraft(result.session.actual_notes ?? "");
         setSelectedActivityId(result.session.linked_activity_id ?? null);
         setLoading(false);
 
@@ -167,46 +171,13 @@ export default function TrainingSessionDetailPage() {
         `/training-plans/sessions/${state.session.id}/attach-activity/${selectedActivityId}`,
         {
           method: "POST",
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            actual_notes: normalizeActualNotes(actualNotesDraft),
+          }),
         },
       );
 
-      setState((current) => {
-        if (current === null) {
-          return current;
-        }
-
-        const nextWeeks = current.plan.weeks.map((week) => {
-          if (week.week_number !== current.week.week_number) {
-            return week;
-          }
-
-          const nextSessions = week.sessions.map((session) =>
-            session.id === current.session.id ? updatedSession : session,
-          );
-
-          return {
-            ...week,
-            actual_distance_km: recalculateWeekActualDistance(nextSessions),
-            sessions: nextSessions,
-          };
-        });
-
-        const nextPlan = { ...current.plan, weeks: nextWeeks };
-        const nextMatch = findTrainingSession(nextPlan, current.session.id);
-
-        if (!nextMatch) {
-          return current;
-        }
-
-        return {
-          plan: nextPlan,
-          session: nextMatch.session,
-          week: nextMatch.week,
-        };
-      });
-
-      setSelectedActivityId(updatedSession.linked_activity_id ?? selectedActivityId);
+      applyUpdatedSession(updatedSession);
       setSuccessMessage("Aktivitas berhasil di-link ke sesi latihan.");
     } catch (error) {
       setErrorMessage(
@@ -217,9 +188,121 @@ export default function TrainingSessionDetailPage() {
     }
   }
 
+  async function handleMarkSkipped() {
+    if (state === null) {
+      return;
+    }
+
+    setMarkingSkipped(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const updatedSession = await fetchApi<TrainingSessionResponse>(
+        `/training-plans/sessions/${state.session.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            actual_completed: false,
+            actual_notes: normalizeActualNotes(actualNotesDraft),
+            status: "skipped",
+          }),
+        },
+      );
+
+      applyUpdatedSession(updatedSession);
+      setSuccessMessage("Sesi ditandai skip dan catatan aktual tersimpan.");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Gagal menandai sesi sebagai skip.",
+      );
+    } finally {
+      setMarkingSkipped(false);
+    }
+  }
+
+  async function handleSaveActualNotes() {
+    if (state === null) {
+      return;
+    }
+
+    setSavingActualNotes(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const updatedSession = await fetchApi<TrainingSessionResponse>(
+        `/training-plans/sessions/${state.session.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            actual_notes: normalizeActualNotes(actualNotesDraft),
+          }),
+        },
+      );
+
+      applyUpdatedSession(updatedSession);
+      setSuccessMessage("Catatan aktual berhasil diperbarui.");
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : "Gagal menyimpan catatan aktual.",
+      );
+    } finally {
+      setSavingActualNotes(false);
+    }
+  }
+
   const detail = state?.session ?? null;
   const week = state?.week ?? null;
   const isRestSession = detail?.session_type?.toLowerCase() === "rest";
+  const canSaveActualNotes =
+    detail !== null &&
+    (detail.linked_activity_id != null ||
+      ["completed", "partial", "skipped"].includes(detail.status));
+  const canMarkSkipped =
+    detail !== null &&
+    detail.linked_activity_id == null &&
+    detail.status === "planned";
+
+  function applyUpdatedSession(updatedSession: TrainingSessionResponse) {
+    setState((current) => {
+      if (current === null) {
+        return current;
+      }
+
+      const nextWeeks = current.plan.weeks.map((planWeek) => {
+        if (planWeek.week_number !== current.week.week_number) {
+          return planWeek;
+        }
+
+        const nextSessions = planWeek.sessions.map((session) =>
+          session.id === updatedSession.id ? updatedSession : session,
+        );
+
+        return {
+          ...planWeek,
+          actual_distance_km: recalculateWeekActualDistance(nextSessions),
+          sessions: nextSessions,
+        };
+      });
+
+      const nextPlan = { ...current.plan, weeks: nextWeeks };
+      const nextMatch = findTrainingSession(nextPlan, updatedSession.id);
+
+      if (!nextMatch) {
+        return current;
+      }
+
+      return {
+        plan: nextPlan,
+        session: nextMatch.session,
+        week: nextMatch.week,
+      };
+    });
+
+    setActualNotesDraft(updatedSession.actual_notes ?? "");
+    setSelectedActivityId((current) => updatedSession.linked_activity_id ?? current);
+  }
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -408,28 +491,18 @@ export default function TrainingSessionDetailPage() {
                   </Panel>
                 ) : null}
 
-                {detail.actual_notes ? (
-                  <Panel>
-                    <p className="text-xs font-medium uppercase tracking-[0.22em] text-zinc-600">
-                      Catatan aktual
-                    </p>
-                    <p className="mt-4 text-sm leading-7 text-zinc-400">
-                      {detail.actual_notes}
-                    </p>
-                  </Panel>
-                ) : null}
               </div>
 
               {!isRestSession ? (
-                <div className="space-y-6">
+                <div className="space-y-4">
                   <Panel>
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-xs font-medium uppercase tracking-[0.22em] text-zinc-600">
-                          Link aktivitas
+                          Hubungkan aktivitas
                         </p>
                         <p className="mt-3 text-sm leading-6 text-zinc-500">
-                          Hubungkan lari aktual dari minggu ini ke sesi terencana.
+                          Hubungkan untuk menyelesaikan sesi.
                         </p>
                       </div>
                       {detail.linked_activity ? (
@@ -535,6 +608,49 @@ export default function TrainingSessionDetailPage() {
                         Belum ada aktivitas lari pada minggu sesi ini.
                       </p>
                     )}
+                  </Panel>
+
+                  <Panel>
+                    <p className="text-xs font-medium uppercase tracking-[0.22em] text-zinc-600">
+                      Catatan
+                    </p>
+                    <p className="mt-2 text-sm leading-6 text-zinc-500">
+                      Bagaimana perasaan dan kondisi anda setelah menyelesaikan sesi ini?
+                    </p>
+                      <textarea
+                        id="actual-notes"
+                        value={actualNotesDraft}
+                        onChange={(event) => setActualNotesDraft(event.target.value)}
+                        placeholder="Contoh: betis kiri terasa kencang, easy run terasa lebih berat dari biasanya, atau lutut kanan mulai nyeri ringan."
+                        className="mt-2 min-h-32 w-full resize-y rounded-[1rem] border border-zinc-800 bg-zinc-950 px-3 py-3 text-sm leading-6 text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-zinc-700"
+                      />
+                    <div className="mt-3 flex flex-col gap-2.5">
+                      {canMarkSkipped ? (
+                        <button
+                          type="button"
+                          disabled={markingSkipped || savingActualNotes}
+                          onClick={handleMarkSkipped}
+                          className="w-full rounded-full border border-amber-800/70 bg-amber-950/30 px-4 py-2.5 text-sm font-medium text-amber-100 transition hover:border-amber-700 hover:bg-amber-950/40 disabled:cursor-not-allowed disabled:border-zinc-800 disabled:bg-zinc-900 disabled:text-zinc-500"
+                        >
+                          {markingSkipped ? "Menyimpan skip..." : "Tandai sesi ini skip"}
+                        </button>
+                      ) : null}
+
+                      {canSaveActualNotes ? (
+                        <button
+                          type="button"
+                          disabled={savingActualNotes || markingSkipped}
+                          onClick={handleSaveActualNotes}
+                          className="w-full rounded-full bg-zinc-100 px-4 py-2.5 text-sm font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+                        >
+                          {savingActualNotes ? "Menyimpan catatan..." : "Simpan"}
+                        </button>
+                      ) : (
+                        <p className="text-sm leading-6 text-zinc-500">
+                          Link aktivitas atau tandai sesi sebagai skip terlebih dulu sebelum menyimpan catatan aktual.
+                        </p>
+                      )}
+                    </div>
                   </Panel>
                 </div>
               ) : null}
@@ -670,4 +786,9 @@ function buildActivityOptionLabel(
   activity: TrainingSessionWeekActivitiesResponse["activities"][number],
 ) {
   return `${formatDateShort(activity.start_date)} - ${formatDistanceKm(activity.distance / 1000)} km - ${activity.name || localizeActivityType(activity.type)}`;
+}
+
+function normalizeActualNotes(value: string): string | null {
+  const normalized = value.trim();
+  return normalized.length > 0 ? normalized : null;
 }

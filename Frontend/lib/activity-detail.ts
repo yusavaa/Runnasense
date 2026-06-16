@@ -149,12 +149,39 @@ export type LapSummary = {
   paceSecondsPerKm: number | null;
 };
 
+export type PaceBreakdownMode = "lap" | "segment";
+
+export type PaceBreakdownRow = {
+  avgHeartrateLabel: string;
+  chartLabel: string;
+  cumulativeTimeLabel: string;
+  distanceLabel: string;
+  elevationLabel: string;
+  label: string;
+  movingTimeLabel: string;
+  paceLabel: string;
+  paceSecondsPerKm: number | null;
+  phaseType: string;
+};
+
+export type PaceBreakdown = {
+  description: string;
+  emptyMessage: string;
+  firstColumnHeading: string;
+  mode: PaceBreakdownMode;
+  rows: PaceBreakdownRow[];
+  title: string;
+  tooltipPrefix: string;
+};
+
 export type ElevationStats = {
   gain: number;
   loss: number;
   max: number;
   min: number;
 };
+
+const MIN_ACTIVITY_SPLIT_DISTANCE_METERS = 100;
 
 export function extractStreamSeries(streamData: unknown): StreamSeries {
   const source = isRecord(streamData) ? streamData : {};
@@ -217,10 +244,43 @@ export function buildElevationSeries(stream: StreamSeries): LinePoint[] {
 
 export function buildLapSummaries(detail: ActivityDetailLike): LapSummary[] {
   if (Array.isArray(detail.splits) && detail.splits.length > 0) {
-    return buildLapSummariesFromSplits(detail.splits);
+    const splitSummaries = buildLapSummariesFromSplits(detail.splits);
+    if (splitSummaries.length > 0) {
+      return splitSummaries;
+    }
   }
 
   return buildLapSummariesFromStream(extractStreamSeries(detail.stream?.stream_data));
+}
+
+export function buildPaceBreakdown(
+  detail: ActivityDetailLike,
+  analysisContext: ActivityAnalysisContextLike | null,
+): PaceBreakdown {
+  const segmentRows = isRunActivity(detail) ? buildPaceBreakdownRowsFromAnalysisContext(analysisContext) : [];
+  if (segmentRows.length > 0) {
+    return {
+      description:
+        "Aktivitas ini terdeteksi sebagai unsteady run, sehingga pace dibaca berdasarkan fase work dan rest, bukan per kilometer.",
+      emptyMessage: "Data segmentasi work/rest belum tersedia untuk membuat tabel pace.",
+      firstColumnHeading: "SEGMEN",
+      mode: "segment",
+      rows: segmentRows,
+      title: "Pace per Segment",
+      tooltipPrefix: "Segment",
+    };
+  }
+
+  return {
+    description:
+      "Menampilkan kestabilan pace Anda pada tiap lap agar perubahan ritme sepanjang aktivitas lebih mudah dibaca.",
+    emptyMessage: "Data split belum tersedia untuk membuat tabel lap.",
+    firstColumnHeading: "LAP",
+    mode: "lap",
+    rows: buildPaceBreakdownRowsFromLaps(buildLapSummaries(detail)),
+    title: "Pace per Lap",
+    tooltipPrefix: "Lap",
+  };
 }
 
 export function buildElevationStats(points: LinePoint[]): ElevationStats | null {
@@ -294,6 +354,28 @@ export function formatMeters(value?: number | null): string {
     return "-";
   }
   return `${Math.round(value)} m`;
+}
+
+export function formatLapDistance(distanceMeters: number): string {
+  if (!Number.isFinite(distanceMeters) || distanceMeters <= 0) {
+    return "-";
+  }
+
+  const roundedMeters = Math.round(distanceMeters);
+  if (roundedMeters >= 950 && roundedMeters <= 1050) {
+    return "1km";
+  }
+
+  if (roundedMeters >= 1000) {
+    const kilometers = roundedMeters / 1000;
+    if (Number.isInteger(kilometers)) {
+      return `${kilometers}km`;
+    }
+
+    return `${kilometers.toFixed(1).replace(/\.0$/, "")}km`;
+  }
+
+  return `${roundedMeters}m`;
 }
 
 export function getZoneColor(zoneKey: string, index: number): string {
@@ -407,9 +489,11 @@ export function getDetectorDefinition(detectorType: string): DetectorDefinition 
 }
 
 function buildLapSummariesFromSplits(splits: ActivitySplitLike[]): LapSummary[] {
-  const ordered = [...splits].sort(
-    (left, right) => (left.split_index ?? Number.MAX_SAFE_INTEGER) - (right.split_index ?? Number.MAX_SAFE_INTEGER),
-  );
+  const ordered = [...splits]
+    .filter((split) => (split.distance ?? 0) >= MIN_ACTIVITY_SPLIT_DISTANCE_METERS)
+    .sort(
+      (left, right) => (left.split_index ?? Number.MAX_SAFE_INTEGER) - (right.split_index ?? Number.MAX_SAFE_INTEGER),
+    );
   let totalTime = 0;
 
   return ordered.map((split, index) => {
@@ -427,6 +511,132 @@ function buildLapSummariesFromSplits(splits: ActivitySplitLike[]): LapSummary[] 
         split.average_speed && split.average_speed > 0 ? 1000 / split.average_speed : null,
     };
   });
+}
+
+function buildPaceBreakdownRowsFromLaps(laps: LapSummary[]): PaceBreakdownRow[] {
+  return laps.map((lap) => ({
+    avgHeartrateLabel: lap.avgHeartrate ? `${Math.round(lap.avgHeartrate)} bpm` : "-",
+    chartLabel: `${lap.lapNumber}`,
+    cumulativeTimeLabel: formatDurationClock(lap.cumulativeTimeSeconds),
+    distanceLabel: formatLapDistance(lap.distanceMeters),
+    elevationLabel: formatSignedMeters(lap.elevationDifference),
+    label: `${lap.lapNumber}`,
+    movingTimeLabel: formatDurationClock(lap.movingTimeSeconds),
+    paceLabel: formatPaceSeconds(lap.paceSecondsPerKm),
+    paceSecondsPerKm: lap.paceSecondsPerKm,
+    phaseType: "km_segment",
+  }));
+}
+
+function isRunActivity(detail: ActivityDetailLike): boolean {
+  const normalizedType = (detail.type || "").trim().toLowerCase();
+  return normalizedType === "run" || normalizedType === "trailrun" || normalizedType === "virtualrun";
+}
+
+function buildPaceBreakdownRowsFromAnalysisContext(
+  analysisContext: ActivityAnalysisContextLike | null,
+): PaceBreakdownRow[] {
+  if (analysisContext?.context.run_profile.run_structure !== "unsteady_run") {
+    return [];
+  }
+
+  const segmentRows = analysisContext.context.segments
+    .filter((segment) => segment.phase_type === "work_phase" || segment.phase_type === "rest_phase")
+    .map((segment, index) => ({
+      avgHeartrateLabel: normalizeDisplayValue(segment.avg_hr),
+      chartLabel: abbreviateSegmentLabel(segment.label),
+      cumulativeTimeLabel: "",
+      distanceLabel: normalizeDisplayValue(segment.distance),
+      elevationLabel: normalizeDisplayValue(segment.elevation_difference),
+      label: segment.label || `Segment ${index + 1}`,
+      movingTimeLabel: normalizeDisplayValue(segment.moving_time),
+      paceLabel: normalizeDisplayValue(segment.avg_pace),
+      paceSecondsPerKm: parseIndonesianPaceSeconds(segment.avg_pace),
+      phaseType: segment.phase_type,
+    }));
+
+  let cumulativeSeconds = 0;
+  return segmentRows.map((row) => {
+    const durationSeconds = parseIndonesianDurationSeconds(row.movingTimeLabel);
+    if (durationSeconds !== null) {
+      cumulativeSeconds += durationSeconds;
+    }
+
+    return {
+      ...row,
+      cumulativeTimeLabel: cumulativeSeconds > 0 ? formatDurationClock(cumulativeSeconds) : "-",
+    };
+  });
+}
+
+function normalizeDisplayValue(value?: string | null): string {
+  if (!value || value === "tidak tersedia") {
+    return "-";
+  }
+  return value;
+}
+
+function abbreviateSegmentLabel(label: string): string {
+  const match = label.match(/^(work|rest)\s+(\d+)$/i);
+  if (!match) {
+    return label;
+  }
+
+  return `${match[1].charAt(0).toUpperCase()}${match[2]}`;
+}
+
+function parseIndonesianPaceSeconds(value?: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+
+  const minutesMatch = value.match(/(\d+(?:[.,]\d+)?)\s*menit/i);
+  const secondsMatch = value.match(/(\d+(?:[.,]\d+)?)\s*detik/i);
+  const minutes = minutesMatch ? Number(minutesMatch[1].replace(",", ".")) : 0;
+  const seconds = secondsMatch ? Number(secondsMatch[1].replace(",", ".")) : 0;
+
+  if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || (minutes === 0 && seconds === 0)) {
+    return null;
+  }
+
+  return minutes * 60 + seconds;
+}
+
+function parseIndonesianDurationSeconds(value?: string | null): number | null {
+  if (!value || value === "-") {
+    return null;
+  }
+
+  const hoursMatch = value.match(/(\d+(?:[.,]\d+)?)\s*jam/i);
+  const minutesMatch = value.match(/(\d+(?:[.,]\d+)?)\s*menit/i);
+  const secondsMatch = value.match(/(\d+(?:[.,]\d+)?)\s*detik/i);
+  const hours = hoursMatch ? Number(hoursMatch[1].replace(",", ".")) : 0;
+  const minutes = minutesMatch ? Number(minutesMatch[1].replace(",", ".")) : 0;
+  const seconds = secondsMatch ? Number(secondsMatch[1].replace(",", ".")) : 0;
+  const totalSeconds = hours * 3600 + minutes * 60 + seconds;
+
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return null;
+  }
+
+  return Math.round(totalSeconds);
+}
+
+function formatDurationClock(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 0) {
+    return "-";
+  }
+
+  const roundedSeconds = Math.round(totalSeconds);
+  const hours = Math.floor(roundedSeconds / 3600);
+  const minutes = Math.floor((roundedSeconds % 3600) / 60);
+  const seconds = roundedSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  }
+
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
 function buildLapSummariesFromStream(stream: StreamSeries): LapSummary[] {

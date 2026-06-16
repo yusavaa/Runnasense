@@ -7,6 +7,7 @@ from app.services.run_stream_detector import detect_run_phenomena
 
 
 UNKNOWN_VALUE = "tidak tersedia"
+UNSTEADY_RUN_CV_THRESHOLD = 0.3
 INTERVAL_KEYWORDS = ("interval", "repetition", "repeat", "reps", "sprint", "fartlek")
 MAX_HR_ZONE_BANDS = (
     ("Recovery", 50, 60),
@@ -28,15 +29,19 @@ def build_activity_analysis_context(activity: Activity) -> dict:
     velocity_stream = _build_velocity_stream_context(activity)
     interval_segments = _build_work_rest_segments(activity, velocity_stream)
     steady_segments = _build_km_segments(activity, velocity_stream)
+    cv = _calculate_activity_velocity_cv(velocity_stream)
 
-    if interval_segments:
+    if interval_segments and cv is not None and cv > UNSTEADY_RUN_CV_THRESHOLD:
         run_profile = _build_run_profile(
             run_structure="unsteady_run",
             segmentation_method="segmentasi work phase dan rest phase",
             comparison_basis=(
                 "Bandingkan kualitas setiap work phase dan lihat seberapa cepat pemulihan pada rest phase"
             ),
-            reason="Pola velocity stream menunjukkan fase kerja dan recovery berulang.",
+            reason=(
+                "Pola velocity stream menunjukkan fase kerja dan recovery berulang, "
+                f"dan CV velocity aktivitas ({cv:.3f}) melebihi ambang {UNSTEADY_RUN_CV_THRESHOLD:.1f}."
+            ),
         )
         segments = interval_segments
     else:
@@ -45,6 +50,12 @@ def build_activity_analysis_context(activity: Activity) -> dict:
             fallback_reason = (
                 "Nama aktivitas mengarah ke interval, tetapi data stream belum cukup untuk "
                 "membentuk work/rest phase, jadi fallback ke segmentasi per 1 km."
+            )
+        elif interval_segments and cv is not None:
+            fallback_reason = (
+                "Pola work/rest terdeteksi, tetapi CV velocity aktivitas "
+                f"({cv:.3f}) tidak melebihi ambang {UNSTEADY_RUN_CV_THRESHOLD:.1f}, "
+                "jadi aktivitas tetap dibaca sebagai steady run."
             )
         run_profile = _build_run_profile(
             run_structure="steady_run",
@@ -74,6 +85,7 @@ def build_activity_analysis_context(activity: Activity) -> dict:
         "llm_prompt": llm_prompt,
         "llm_context": llm_context,
         "token_usage": token_usage,
+        "cv": cv,
     }
 
 
@@ -82,6 +94,7 @@ def build_public_activity_context(context: dict) -> dict:
         "prompt": context["llm_prompt"],
         "context": context["llm_context"],
         "token_usage": context["token_usage"],
+        "cv": context["cv"],
     }
 
 
@@ -915,6 +928,21 @@ def _quantile(values: list[float], q: float) -> float:
     upper = min(lower + 1, len(ordered) - 1)
     fraction = position - lower
     return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
+def _calculate_activity_velocity_cv(velocity_stream: dict) -> float | None:
+    velocity_values = [
+        float(value)
+        for value in (velocity_stream.get("velocity_smooth") or [])
+        if value is not None and value > 0
+    ]
+    mean_velocity = _avg(velocity_values)
+    if len(velocity_values) < 2 or mean_velocity is None or mean_velocity <= 0:
+        return None
+
+    variance = sum((value - mean_velocity) ** 2 for value in velocity_values) / len(velocity_values)
+    std_dev = variance ** 0.5
+    return round(std_dev / mean_velocity, 6)
 
 
 def _sum_optional(left: float | None, right: float | None) -> float | None:

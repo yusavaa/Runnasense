@@ -1,24 +1,6 @@
 from enum import Enum
 
 
-class PaceStatus(str, Enum):
-    TOO_FAST = "too_fast"
-    ON_TARGET = "on_target"
-    TOO_SLOW = "too_slow"
-
-
-class DistanceStatus(str, Enum):
-    SHORT = "short"
-    ON_TARGET = "on_target"
-    LONG = "long"
-
-
-class EffortStatus(str, Enum):
-    TOO_HIGH = "too_high"
-    ON_TARGET = "on_target"
-    TOO_LOW = "too_low"
-
-
 class TrainingPlanStatus(str, Enum):
     ACTIVE = "active"
     COMPLETED = "completed"

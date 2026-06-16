@@ -7,6 +7,7 @@ from app.schemas.training_plan import (
     TrainingPlanGenerateRequest,
     TrainingPlanGenerateResponse,
     TrainingPlanResponse,
+    TrainingWeekSessionGenerationContextResponse,
     TrainingSessionResponse,
     TrainingSessionUpdateRequest,
     TrainingSessionWeekActivitiesResponse,
@@ -161,6 +162,31 @@ def generate_training_week_sessions(
     except Exception:
         db.rollback()
         raise
+
+
+@router.get(
+    "/{plan_id}/weeks/{week_number}/session-generation-context",
+    response_model=TrainingWeekSessionGenerationContextResponse,
+)
+def get_training_week_session_generation_context(
+    plan_id: int,
+    week_number: int,
+    db: Session = Depends(get_db),
+):
+    try:
+        return training_plan_service.get_week_session_generation_context(
+            db,
+            plan_id=plan_id,
+            week_number=week_number,
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        status_code = (
+            status.HTTP_404_NOT_FOUND
+            if detail in {"Training plan not found", "Training week not found"}
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=detail) from exc
 
 
 @router.get("/{plan_id}", response_model=TrainingPlanResponse)

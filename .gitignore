@@ -22,6 +22,7 @@ Frontend/out/
 Frontend/dist/
 Frontend/.vercel/
 Frontend/coverage/
+*.tsbuildinfo
 Frontend/npm-debug.log*
 Frontend/yarn-debug.log*
 Frontend/yarn-error.log*
@@ -33,7 +34,7 @@ Frontend/.env.*
 # Project-local generated and private files
 Backend/.env
 Backend/.env.*
-Backend/Documents/
+Documents/
 
 # IDE and OS files
 .idea/

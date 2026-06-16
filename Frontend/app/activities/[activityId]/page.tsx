@@ -12,7 +12,7 @@ import {
   buildElevationSeries,
   buildElevationStats,
   buildHeartRateSeries,
-  buildLapSummaries,
+  buildPaceBreakdown,
   buildPaceSeries,
   type ActivityAnalysisContextLike,
   type ActivityDetailLike,
@@ -23,8 +23,6 @@ import {
   formatDetectorEvidenceLabel,
   formatDetectorRange,
   formatLongActivityDate,
-  formatPaceSeconds,
-  formatSignedMeters,
   getZoneColor,
 } from "@/lib/activity-detail";
 import { fetchApi } from "@/lib/api";
@@ -219,12 +217,13 @@ export default function ActivityDetailPage() {
   }, [activityId, hasRequestedInsight, loadingInsight]);
 
   const activity = state?.activity ?? null;
-  const laps = activity ? buildLapSummaries(activity) : [];
-  const pacePerLapValues = laps
-    .filter((lap) => lap.paceSecondsPerKm !== null)
-    .map((lap) => ({
-      label: `${lap.lapNumber}`,
-      value: lap.paceSecondsPerKm as number,
+  const paceBreakdown = activity ? buildPaceBreakdown(activity, state?.analysisContext ?? null) : null;
+  const pacePerLapValues = (paceBreakdown?.rows ?? [])
+    .filter((row) => row.paceSecondsPerKm !== null)
+    .map((row) => ({
+      label: row.chartLabel,
+      tooltipLabel: row.label,
+      value: row.paceSecondsPerKm as number,
     }));
   const streamSeries = activity ? extractStreamSeries(activity.stream?.stream_data) : null;
   const paceSeries = streamSeries ? buildPaceSeries(streamSeries) : [];
@@ -304,19 +303,25 @@ export default function ActivityDetailPage() {
                   <ChartCard
                     title={
                       <ChartTitle
-                        description="Menampilkan kestabilan pace Anda pada tiap lap agar perubahan ritme sepanjang aktivitas lebih mudah dibaca."
-                        title="Pace per Lap"
+                        description={paceBreakdown?.description ?? "Menyiapkan data pace aktivitas."}
+                        title={paceBreakdown?.title ?? "Pace per Lap"}
                       />
                     }
                   >
-                    <BarChart data={pacePerLapValues} valueFormatter={formatPaceAxisTick} valueLabel="Pace" />
+                    <BarChart
+                      data={pacePerLapValues}
+                      invert
+                      tooltipPrefix={paceBreakdown?.tooltipPrefix ?? "Lap"}
+                      valueFormatter={formatPaceAxisTick}
+                      valueLabel="Pace"
+                    />
 
-                    {laps.length > 0 ? (
+                    {paceBreakdown && paceBreakdown.rows.length > 0 ? (
                       <div className="mt-5 overflow-x-auto rounded-3xl border border-zinc-800 bg-zinc-950/40">
                         <table className="min-w-full border-separate border-spacing-0 text-sm">
                           <thead className="bg-zinc-900/80 text-zinc-400">
                             <tr>
-                              <TableHeading>LAP</TableHeading>
+                              <TableHeading>{paceBreakdown.firstColumnHeading}</TableHeading>
                               <TableHeading>JARAK</TableHeading>
                               <TableHeading>WAKTU</TableHeading>
                               <TableHeading>TOTAL</TableHeading>
@@ -326,22 +331,22 @@ export default function ActivityDetailPage() {
                             </tr>
                           </thead>
                           <tbody>
-                            {laps.map((lap) => (
-                              <tr key={lap.lapNumber} className="text-zinc-200">
-                                <TableCell>{lap.lapNumber}</TableCell>
-                                <TableCell>{formatDistanceKm(lap.distanceMeters / 1000)} km</TableCell>
-                                <TableCell className="font-mono tabular-nums">{formatDuration(lap.movingTimeSeconds)}</TableCell>
-                                <TableCell className="font-mono tabular-nums">{formatDuration(lap.cumulativeTimeSeconds)}</TableCell>
-                                <TableCell className="font-mono tabular-nums">{formatPaceSeconds(lap.paceSecondsPerKm)}</TableCell>
-                                <TableCell>{lap.avgHeartrate ? `${Math.round(lap.avgHeartrate)} bpm` : "-"}</TableCell>
-                                <TableCell>{formatSignedMeters(lap.elevationDifference)}</TableCell>
+                            {paceBreakdown.rows.map((row) => (
+                              <tr key={`${row.phaseType}-${row.label}`} className="text-zinc-200">
+                                <TableCell>{row.label}</TableCell>
+                                <TableCell>{row.distanceLabel}</TableCell>
+                                <TableCell className="font-mono tabular-nums">{row.movingTimeLabel}</TableCell>
+                                <TableCell className="font-mono tabular-nums">{row.cumulativeTimeLabel}</TableCell>
+                                <TableCell className="font-mono tabular-nums">{row.paceLabel}</TableCell>
+                                <TableCell>{row.avgHeartrateLabel}</TableCell>
+                                <TableCell>{row.elevationLabel}</TableCell>
                               </tr>
                             ))}
                           </tbody>
                         </table>
                       </div>
                     ) : (
-                      <ChartEmptyState body="Data split belum tersedia untuk membuat tabel lap." />
+                      <ChartEmptyState body={paceBreakdown?.emptyMessage ?? "Data pace belum tersedia."} />
                     )}
                   </ChartCard>
                   
@@ -919,33 +924,21 @@ function DetectorTimelineCard({
               const tone = getDetectorToneStyles(event.color, isSelected);
 
               return (
-                <div
+                <button
                   key={event.id}
-                  className="group absolute top-3"
+                  type="button"
+                  onClick={() => onSelectEvent(event.id)}
+                  className="absolute top-6 h-4 w-4 -translate-y-1/2 rounded-full border-2 transition hover:scale-110"
                   style={{
                     left: placement.left,
                     transform: placement.transform,
+                    backgroundColor: tone.backgroundColor,
+                    borderColor: tone.borderColor,
+                    boxShadow: "none",
                   }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectEvent(event.id)}
-                    className="rounded-full border px-3 py-1 text-[11px] font-medium transition"
-                    style={{
-                      maxWidth: "11rem",
-                      minWidth: placement.minWidth,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      backgroundColor: tone.backgroundColor,
-                      borderColor: tone.borderColor,
-                      color: tone.color,
-                      boxShadow: "none",
-                    }}
-                  >
-                    {event.label}
-                  </button>
-                </div>
+                  aria-label={event.label}
+                  title={event.label}
+                />
               );
             })}
           </div>
@@ -1145,13 +1138,18 @@ function HeartRateZoneBars({
 
 function BarChart({
   data,
+  invert = false,
+  tooltipPrefix,
   valueFormatter,
   valueLabel,
 }: {
   data: Array<{
     label: string;
+    tooltipLabel?: string;
     value: number;
   }>;
+  invert?: boolean;
+  tooltipPrefix: string;
   valueFormatter: (value: number) => string;
   valueLabel: string;
 }) {
@@ -1200,11 +1198,17 @@ function BarChart({
             <line
               x1={chart.left}
               x2={width - chart.right}
-              y1={line.y}
-              y2={line.y}
+              y1={scaleY(line.value, domain.min, domain.max, innerHeight, chart.top, invert)}
+              y2={scaleY(line.value, domain.min, domain.max, innerHeight, chart.top, invert)}
               stroke="rgb(39 39 42)"
             />
-            <text x={chart.left - 10} y={line.y + 4} fill="rgb(191 219 254)" fontSize="12" textAnchor="end">
+            <text
+              x={chart.left - 10}
+              y={scaleY(line.value, domain.min, domain.max, innerHeight, chart.top, invert) + 4}
+              fill="rgb(191 219 254)"
+              fontSize="12"
+              textAnchor="end"
+            >
               {valueFormatter(line.value)}
             </text>
           </g>
@@ -1212,14 +1216,14 @@ function BarChart({
         <line
           x1={chart.left}
           x2={width - chart.right}
-          y1={scaleY(avg, domain.min, domain.max, innerHeight, chart.top, false)}
-          y2={scaleY(avg, domain.min, domain.max, innerHeight, chart.top, false)}
+          y1={scaleY(avg, domain.min, domain.max, innerHeight, chart.top, invert)}
+          y2={scaleY(avg, domain.min, domain.max, innerHeight, chart.top, invert)}
           stroke="rgb(113 113 122)"
           strokeDasharray="5 5"
         />
         {data.map((item, index) => {
           const x = chart.left + index * barWidth + (barWidth - step) / 2;
-          const y = scaleY(item.value, domain.min, domain.max, innerHeight, chart.top, false);
+          const y = scaleY(item.value, domain.min, domain.max, innerHeight, chart.top, invert);
           const barHeight = chart.top + innerHeight - y;
 
           return (
@@ -1244,7 +1248,7 @@ function BarChart({
           (() => {
             const item = data[hoveredBar.index];
             const x = chart.left + hoveredBar.index * barWidth + (barWidth - step) / 2;
-            const y = scaleY(item.value, domain.min, domain.max, innerHeight, chart.top, false);
+            const y = scaleY(item.value, domain.min, domain.max, innerHeight, chart.top, invert);
 
             return (
               <g className="pointer-events-none">
@@ -1269,7 +1273,7 @@ function BarChart({
                   canvasWidth={width}
                   x={hoveredBar.cursorX}
                   y={y}
-                  primary={`Lap ${item.label}`}
+                  primary={`${tooltipPrefix} ${item.tooltipLabel ?? item.label}`}
                   secondary={`${valueLabel} ${valueFormatter(item.value)}`}
                 />
               </g>

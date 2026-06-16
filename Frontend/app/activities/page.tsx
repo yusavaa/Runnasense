@@ -118,7 +118,7 @@ export default function ActivitiesPage() {
           include_stream: true,
           max_pages: 1,
           page: 1,
-          per_page: 10,
+          per_page: 20,
           user_id: state.session.userId,
         }),
       });
@@ -232,8 +232,8 @@ export default function ActivitiesPage() {
                         {activity.map_polyline ? (
                           <ActivityMap
                             polyline={activity.map_polyline}
-                            containerClassName="relative h-[72px] w-[72px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/80"
-                            mapClassName="[&_.leaflet-tile]:brightness-[0.1] [&_.leaflet-tile]:contrast-[3.0] [&_.leaflet-tile]:grayscale [&_.leaflet-tile]:saturate-[0.55]"
+                            containerClassName="relative z-0 isolate h-[72px] w-[72px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/80"
+                            mapClassName="z-0 [&_.leaflet-tile]:brightness-[0.1] [&_.leaflet-tile]:contrast-[3.0] [&_.leaflet-tile]:grayscale [&_.leaflet-tile]:saturate-[0.55]"
                             overlayClassName="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(9,9,11,0.46),rgba(9,9,11,0.68))]"
                             routeWeight={2.5}
                             fitPadding={[2, 2]}

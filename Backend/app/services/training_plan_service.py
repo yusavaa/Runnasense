@@ -85,6 +85,52 @@ SESSION_TYPE_KEEP_ORDER = {
     SessionType.REST.value: 5,
 }
 PACE_PATTERN = re.compile(r"(?P<minutes>\d{1,2}):(?P<seconds>\d{2})")
+INJURY_NOTE_PATTERNS = (
+    "cedera",
+    "cidera",
+    "injury",
+    "injured",
+    "nyeri",
+    "sakit",
+    "pain",
+    "hamstring",
+    "lutut",
+    "knee",
+    "ankle",
+    "engkel",
+    "pergelangan",
+    "betis",
+    "calf",
+    "achilles",
+    "shin",
+    "plantar",
+)
+FATIGUE_NOTE_PATTERNS = (
+    "lelah",
+    "kelelahan",
+    "capek",
+    "fatigue",
+    "fatigued",
+    "berat",
+    "heavy legs",
+    "pegal",
+    "sore",
+    "ngos",
+)
+ILLNESS_NOTE_PATTERNS = (
+    "flu",
+    "demam",
+    "fever",
+    "pusing",
+    "dizzy",
+    "mual",
+    "nausea",
+    "batuk",
+    "pilek",
+    "sick",
+    "illness",
+    "sakit tenggorokan",
+)
 
 
 def generate_training_plan(db: Session, payload: TrainingPlanGenerateRequest, user) -> dict:
@@ -382,7 +428,7 @@ def attach_activity_to_training_session(
     resolved_status = _resolve_attached_activity_status(session, payload.status)
     session.status = resolved_status
     session.actual_completed = resolved_status in {SessionStatus.COMPLETED.value, SessionStatus.PARTIAL.value}
-    session.actual_notes = _build_attached_activity_note(activity, payload.actual_notes)
+    session.actual_notes = _as_string(payload.actual_notes)
 
     if session.week is not None:
         _refresh_week_actual_distance_km(session.week)
@@ -481,6 +527,38 @@ def _generate_week_sessions_internal(
     }
 
 
+def get_week_session_generation_context(
+    db: Session,
+    *,
+    plan_id: int,
+    week_number: int,
+) -> dict:
+    plan = _get_training_plan_for_generation(db, plan_id)
+    if plan is None:
+        raise ValueError("Training plan not found")
+    if plan.user is None or plan.user.profile is None:
+        raise ValueError("User profile is required before building weekly session generation context")
+
+    week = _find_week(plan, week_number)
+    if week is None:
+        raise ValueError("Training week not found")
+
+    recent_activity_summary = activity_service.build_activity_summary(
+        db,
+        user_id=plan.user.id,
+        period_days=DEFAULT_ANALYSIS_WINDOW_DAYS,
+    )
+    adaptation_context = _build_adaptation_context(plan=plan, week=week)
+
+    return _build_week_session_generation_input(
+        plan=plan,
+        week=week,
+        profile=plan.user.profile,
+        activity_summary=recent_activity_summary,
+        adaptation_context=adaptation_context,
+    )
+
+
 def _build_training_plan_input(*, payload: TrainingPlanGenerateRequest, profile, activity_summary: dict) -> dict:
     return {
         "profile": _build_profile_context(profile),
@@ -509,13 +587,10 @@ def _build_week_session_generation_input(
             "current_week_number": week.week_number,
             "weeks_remaining": max(plan.duration_weeks - week.week_number, 0),
         },
-        "current_week": {
-            "week_number": week.week_number,
-            "phase": week.phase,
-            "target_distance_km": round(week.target_distance_km or 0.0, 1),
-            "focus": week.focus,
-            "notes": week.notes,
-        },
+        "current_week": _build_effective_week_generation_context(
+            week=week,
+            adaptation_context=adaptation_context,
+        ),
         "adaptation_context": adaptation_context,
     }
 
@@ -532,6 +607,25 @@ def _build_profile_context(profile) -> dict:
         "weekly_target_distance": profile.weekly_target_distance,
         "max_heart_rate": profile.max_heart_rate,
         "resting_heart_rate": profile.resting_heart_rate,
+    }
+
+
+def _build_effective_week_generation_context(*, week: TrainingWeek, adaptation_context: dict) -> dict:
+    effective_phase = (
+        _normalize_enum_value(adaptation_context.get("effective_phase"), TrainingPhase)
+        or week.phase
+        or TrainingPhase.BASE.value
+    )
+    effective_target_distance = _as_float(adaptation_context.get("effective_target_distance_km"))
+    if effective_target_distance is None:
+        effective_target_distance = float(week.target_distance_km or 0.0)
+
+    return {
+        "week_number": week.week_number,
+        "phase": effective_phase,
+        "target_distance_km": round(effective_target_distance, 1),
+        "focus": week.focus,
+        "notes": week.notes,
     }
 
 
@@ -1051,15 +1145,6 @@ def _calculate_activity_pace_sec_per_km(activity) -> int | None:
     return round(moving_time_s / (distance_m / 1000.0))
 
 
-def _build_attached_activity_note(activity, extra_note: str | None) -> str:
-    note_parts = []
-    attached_name = _as_string(getattr(activity, "name", None)) or "run activity"
-    note_parts.append(f"Attached activity #{activity.id}: {attached_name}.")
-    if extra_note:
-        note_parts.append(extra_note.strip())
-    return " ".join(part for part in note_parts if part)
-
-
 def _infer_demo_actual_rpe(session: TrainingSession) -> int | None:
     if session.target_rpe_min is not None and session.target_rpe_max is not None:
         return round((float(session.target_rpe_min) + float(session.target_rpe_max)) / 2)
@@ -1175,13 +1260,39 @@ def _build_adaptation_context(*, plan: TrainingPlan, week: TrainingWeek) -> dict
     distance_ratio = previous_metrics.get("distance_completion_ratio")
     load_ratio = previous_metrics.get("load_completion_ratio")
     skipped_key_session_count = previous_metrics.get("skipped_key_session_count", 0)
+    feedback_flags = previous_metrics.get("feedback_flags") or {}
     high_effort = load_ratio is not None and load_ratio > 1.15
 
     if previous_week is not None:
         reason = "Minggu sebelumnya cukup baik, jadi progres minggu ini mengikuti template."
 
     if previous_week is not None and previous_metrics.get("has_sessions"):
-        if (
+        if feedback_flags.get("injury_or_pain_count", 0) > 0:
+            action = "reduce_load"
+            effective_target_distance = round(original_target_distance * 0.7, 1)
+            reason = (
+                "Catatan aktual minggu sebelumnya menunjukkan nyeri atau indikasi cedera, "
+                "jadi beban minggu ini diturunkan agar pemulihan lebih aman."
+            )
+        elif feedback_flags.get("illness_count", 0) > 0:
+            action = "reduce_load"
+            effective_target_distance = round(original_target_distance * 0.8, 1)
+            reason = (
+                "Catatan aktual minggu sebelumnya menunjukkan kondisi tubuh kurang fit, "
+                "jadi beban minggu ini diturunkan agar pemulihan tetap terjaga."
+            )
+        elif feedback_flags.get("excessive_fatigue_count", 0) > 0 and (
+            (completion_rate is not None and completion_rate < 0.9)
+            or (distance_ratio is not None and distance_ratio < 0.95)
+            or high_effort
+        ):
+            action = "hold_load"
+            effective_target_distance = round(original_target_distance * 0.9, 1)
+            reason = (
+                "Catatan aktual minggu sebelumnya menunjukkan kelelahan yang cukup terasa, "
+                "jadi beban minggu ini ditahan lebih konservatif."
+            )
+        elif (
             (previous_week.phase or "").lower() == TrainingPhase.BASE.value
             and original_phase not in {TrainingPhase.BASE.value, TrainingPhase.TAPER.value}
             and (
@@ -1242,6 +1353,54 @@ def _build_adaptation_context(*, plan: TrainingPlan, week: TrainingWeek) -> dict
     }
 
 
+def _build_session_feedback_context(sessions: list[TrainingSession]) -> dict:
+    session_feedback: list[dict] = []
+    injury_or_pain_count = 0
+    excessive_fatigue_count = 0
+    illness_count = 0
+
+    for session in sessions:
+        actual_notes = _as_string(session.actual_notes)
+        if actual_notes is None:
+            continue
+
+        flags = _detect_feedback_flags(actual_notes)
+        injury_or_pain_count += int(flags["injury_or_pain"])
+        excessive_fatigue_count += int(flags["excessive_fatigue"])
+        illness_count += int(flags["illness"])
+        session_feedback.append(
+            {
+                "session_id": session.id,
+                "day": session.day,
+                "session_type": session.session_type,
+                "status": session.status,
+                "actual_notes": actual_notes,
+                "flags": [name for name, active in flags.items() if active],
+            }
+        )
+
+    return {
+        "session_feedback": session_feedback,
+        "feedback_flags": {
+            "injury_or_pain_count": injury_or_pain_count,
+            "excessive_fatigue_count": excessive_fatigue_count,
+            "illness_count": illness_count,
+            "has_concerning_feedback": bool(
+                injury_or_pain_count or excessive_fatigue_count or illness_count
+            ),
+        },
+    }
+
+
+def _detect_feedback_flags(actual_notes: str) -> dict[str, bool]:
+    normalized_notes = actual_notes.casefold()
+    return {
+        "injury_or_pain": any(pattern in normalized_notes for pattern in INJURY_NOTE_PATTERNS),
+        "excessive_fatigue": any(pattern in normalized_notes for pattern in FATIGUE_NOTE_PATTERNS),
+        "illness": any(pattern in normalized_notes for pattern in ILLNESS_NOTE_PATTERNS),
+    }
+
+
 def _collect_week_metrics(week: TrainingWeek | None) -> dict:
     if week is None:
         return {"has_previous_week": False, "has_sessions": False}
@@ -1263,6 +1422,7 @@ def _collect_week_metrics(week: TrainingWeek | None) -> dict:
     planned_load = sum(float(calculate_default_planned_load(session) or 0.0) for session in non_rest_sessions)
     actual_load = sum(float(calculate_actual_load(session) or 0.0) for session in completed_sessions)
     completion_points = sum(_get_session_completion_credit(session) for session in non_rest_sessions)
+    feedback_context = _build_session_feedback_context(non_rest_sessions)
 
     completion_rate = None
     if non_rest_sessions:
@@ -1292,6 +1452,8 @@ def _collect_week_metrics(week: TrainingWeek | None) -> dict:
         "load_completion_ratio": load_completion_ratio,
         "skipped_key_session_count": len(skipped_key_sessions),
         "skipped_key_sessions": skipped_key_sessions,
+        "session_feedback": feedback_context["session_feedback"],
+        "feedback_flags": feedback_context["feedback_flags"],
     }
 
 

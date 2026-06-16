@@ -49,8 +49,3 @@ class WeeklyEvaluation(Base):
 
     user = relationship("User", back_populates="weekly_evaluations")
     week = relationship("TrainingWeek", back_populates="evaluation")
-    session_comparisons = relationship(
-        "SessionComparison",
-        back_populates="weekly_evaluation",
-        cascade="all, delete-orphan",
-    )

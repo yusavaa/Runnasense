@@ -216,7 +216,10 @@ class TrainingSessionUpdateRequest(BaseModel):
     actual_avg_pace: str | None = Field(default=None, description="Pace rata-rata aktual, misalnya 6:10/km.")
     actual_avg_hr: float | None = Field(default=None, ge=1, le=260)
     actual_rpe: int | None = Field(default=None, ge=1, le=10)
-    actual_notes: str | None = None
+    actual_notes: str | None = Field(
+        default=None,
+        description="Catatan subjektif user tentang sesi ini, misalnya nyeri, fatigue, atau kondisi tubuh saat latihan.",
+    )
     use_planned_values_as_actual: bool = Field(
         default=False,
         description=(
@@ -253,7 +256,7 @@ class TrainingSessionAttachActivityRequest(BaseModel):
     )
     actual_notes: str | None = Field(
         default=None,
-        description="Catatan tambahan yang akan disimpan bersama info aktivitas yang di-attach.",
+        description="Catatan subjektif user tentang sesi ini, misalnya nyeri, fatigue, atau kondisi tubuh saat latihan.",
     )
     infer_actual_rpe_from_target: bool = Field(
         default=True,
@@ -294,3 +297,109 @@ class TrainingWeekGenerateSessionsResponse(BaseModel):
 class TrainingWeekReviewGenerateResponse(BaseModel):
     model: str
     evaluation: WeeklyEvaluationRead
+
+
+class TrainingPlanGenerationContextProfileResponse(BaseModel):
+    age: int | None = None
+    weight: float | None = None
+    height: float | None = None
+    fitness_level: str | None = None
+    running_days_per_week: int | None = None
+    preferred_training_days: list[str] | None = None
+    best_5k_time: int | None = None
+    weekly_target_distance: float | None = None
+    max_heart_rate: int | None = None
+    resting_heart_rate: int | None = None
+
+
+class TrainingPlanGenerationContextActivitySummaryResponse(BaseModel):
+    has_activity_data: bool
+    analysis_window_days: int
+    data_span_days: int
+    has_sufficient_history: bool
+    history_quality: str
+    total_activities: int
+    run_activities: int
+    total_distance_km: float
+    total_moving_time_minutes: float
+    avg_runs_per_week: float
+    avg_distance_per_run_km: float
+    longest_run_km: float
+    avg_pace_sec_per_km: float | None = None
+    fastest_avg_pace_sec_per_km: float | None = None
+    avg_heartrate: float | None = None
+    avg_cadence: float | None = None
+    active_weeks: int
+    longest_break_days: int
+
+
+class TrainingPlanGenerationContextPlanResponse(BaseModel):
+    goal: str | None = None
+    goal_date: str | None = None
+    duration_weeks: int
+    current_week_number: int
+    weeks_remaining: int
+
+
+class TrainingPlanGenerationContextWeekResponse(BaseModel):
+    week_number: int
+    phase: str
+    target_distance_km: float
+    focus: str | None = None
+    notes: str | None = None
+
+
+class TrainingPlanGenerationContextFeedbackFlagsResponse(BaseModel):
+    injury_or_pain_count: int = 0
+    excessive_fatigue_count: int = 0
+    illness_count: int = 0
+    has_concerning_feedback: bool = False
+
+
+class TrainingPlanGenerationContextSessionFeedbackResponse(BaseModel):
+    session_id: int
+    day: str | None = None
+    session_type: str | None = None
+    status: str | None = None
+    actual_notes: str
+    flags: list[str] = Field(default_factory=list)
+
+
+class TrainingPlanGenerationContextPreviousWeekMetricsResponse(BaseModel):
+    has_previous_week: bool
+    has_sessions: bool
+    week_number: int | None = None
+    phase: str | None = None
+    planned_session_count: int | None = None
+    completed_session_count: int | None = None
+    completion_rate: float | None = None
+    planned_distance_km: float | None = None
+    actual_distance_km: float | None = None
+    distance_completion_ratio: float | None = None
+    planned_load: float | None = None
+    actual_load: float | None = None
+    load_completion_ratio: float | None = None
+    skipped_key_session_count: int | None = None
+    skipped_key_sessions: list[str] = Field(default_factory=list)
+    session_feedback: list[TrainingPlanGenerationContextSessionFeedbackResponse] = Field(default_factory=list)
+    feedback_flags: TrainingPlanGenerationContextFeedbackFlagsResponse = Field(
+        default_factory=TrainingPlanGenerationContextFeedbackFlagsResponse
+    )
+
+
+class TrainingPlanGenerationContextAdaptationResponse(BaseModel):
+    action: str
+    reason: str
+    original_phase: str
+    effective_phase: str
+    original_target_distance_km: float
+    effective_target_distance_km: float
+    previous_week_metrics: TrainingPlanGenerationContextPreviousWeekMetricsResponse
+
+
+class TrainingWeekSessionGenerationContextResponse(BaseModel):
+    profile: TrainingPlanGenerationContextProfileResponse
+    activity_summary: TrainingPlanGenerationContextActivitySummaryResponse
+    plan: TrainingPlanGenerationContextPlanResponse
+    current_week: TrainingPlanGenerationContextWeekResponse
+    adaptation_context: TrainingPlanGenerationContextAdaptationResponse

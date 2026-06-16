@@ -101,6 +101,7 @@ class ActivityAnalysisContextResponse(BaseModel):
     prompt: str
     context: ActivityAnalysisLLMContext
     token_usage: ActivityAnalysisTokenUsage
+    cv: float | None = None
 
 
 class ActivityAnalyzeRequest(BaseModel):
